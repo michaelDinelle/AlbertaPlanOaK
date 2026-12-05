@@ -683,9 +683,158 @@ static void followJob(const char *dir, const char *self) {
     }
 }
 
+typedef struct { const char *date, *era, *col, *title; double sps, overall, axes[8]; } RadarStep;
+typedef struct { char *dir; size_t n; _Atomic size_t nxt; _Atomic int fail; } RPool;
+static double clampD(double v, double lo, double hi) { return v < lo ? lo : v > hi ? hi : v; }
+static double smoothD(double u) { u = clampD(u, 0.0, 1.0); return u * u * (3.0 - 2.0 * u); }
+static void fmtClock(double sec, char *out, size_t n) {
+    if (sec >= 86400.0) { double d = sec / 86400.0; snprintf(out, n, d >= 10.0 ? "%.0f days / fleet" : "%.1f days / fleet", d); }
+    else if (sec >= 3600.0) snprintf(out, n, "%.1f hrs / fleet", sec / 3600.0);
+    else if (sec >= 60.0) snprintf(out, n, "%.1f min / fleet", sec / 60.0);
+    else snprintf(out, n, "%.0f s / fleet", sec);
+}
+static void *rsvgWork(void *arg) {
+    RPool *p = arg;
+    for (;;) {
+        size_t i = __c11_atomic_fetch_add(&p->nxt, 1u, __ATOMIC_RELAXED);
+        if (i >= p->n || __c11_atomic_load(&p->fail, __ATOMIC_RELAXED)) break;
+        char *sp = pf("%s/f%04zu.svg", p->dir, i), *pp = pf("%s/f%04zu.png", p->dir, i);
+        char *av[] = { "resvg", sp, pp, NULL };
+        if (runProc(av, NULL, NULL, 0, true)) { __c11_atomic_store(&p->fail, 1, __ATOMIC_RELAXED); break; }
+    }
+    return NULL;
+}
 static void svgTxt(FILE *f, double x, double y, int sz, const char *col, const char *anc, int wt, const char *fmt, ...) { fprintf(f, "<text x=\"%.1f\" y=\"%.1f\" font-size=\"%d\" fill=\"%s\" text-anchor=\"%s\" font-weight=\"%d\">", x, y, sz, col, anc, wt); va_list a; va_start(a, fmt); vfprintf(f, fmt, a); va_end(a); fputs("</text>\n", f); }
+static void svgMono(FILE *f, double x, double y, int sz, const char *col, const char *anc, int wt, const char *fmt, ...) { fprintf(f, "<text x=\"%.1f\" y=\"%.1f\" font-size=\"%d\" fill=\"%s\" text-anchor=\"%s\" font-weight=\"%d\" font-family=\"Menlo, Monaco, monospace\">", x, y, sz, col, anc, wt); va_list a; va_start(a, fmt); vfprintf(f, fmt, a); va_end(a); fputs("</text>\n", f); }
+static double spsXPos(double t, double x0, double x1, int maxT) { return x0 + (t / (double)maxT) * (x1 - x0); }
+static double spsYPos(double sps, double y0, double y1) {
+    double lv = clampD(log10(sps > 1.0 ? sps : 1.0), 2.5, 7.35);
+    return y1 - ((lv - 2.5) / (7.35 - 2.5)) * (y1 - y0);
+}
+static void drawRadarFrame(FILE *f, const RadarStep *M, int nM, int seg, double u, const size_t ac[9], const double axPpo[8], double ppoAll, double ppoSps, const char *best) {
+    static const char *const CT[8] = {"control","navigation","memory","decision","prediction","world","games","puzzles"};
+    static const char *const AG[4] = {"OaK","Oracle","PPO","Random"};
+    static const char *const CL[4] = {"#5548b4","#52a96a","#68a8cc","#e88152"};
+    const RadarStep *a = &M[seg], *b = &M[seg + 1], *meta = u < 0.5 ? a : b;
+    double axes[8], overall = a->overall + (b->overall - a->overall) * u;
+    double logSps = log10(a->sps) + (log10(b->sps) - log10(a->sps)) * u, sps = pow(10.0, logSps);
+    double tPos = (double)seg + u;
+    for (int i = 0; i < 8; i++) axes[i] = a->axes[i] + (b->axes[i] - a->axes[i]) * u;
+    double cx = 258.0, cy = 278.0, R = 162.0, lo = -0.25, sp = 1.25, ang[8];
+    for (int i = 0; i < 8; i++) ang[i] = -OAK_PI / 2.0 + 2.0 * OAK_PI * i / 8.0;
+    fputs("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"960\" height=\"520\" viewBox=\"0 0 960 520\">\n<rect width=\"960\" height=\"520\" fill=\"#ffffff\"/>\n<g font-family=\"Arial, Helvetica, sans-serif\" fill=\"#243044\">\n", f);
+    svgTxt(f, 34, 38, 22, "#243044", "start", 700, "OaK Evolution");
+    svgTxt(f, 34, 57, 12, "#637084", "start", 400, "245 environments \xc2\xb7 32 seeds \xc2\xb7 1M steps \xc2\xb7 Random = 0, Oracle = 1 \xc2\xb7 best %.9s", best);
+    for (int i = 1; i <= 3; i++) fprintf(f, "<circle cx=\"%.1f\" cy=\"%.1f\" r=\"%.1f\" fill=\"none\" stroke=\"#d4dbe4\" stroke-width=\"1\" stroke-dasharray=\"2 4\"/>\n", cx, cy, R * (0.25 * i - lo) / sp);
+    fprintf(f, "<circle cx=\"%.1f\" cy=\"%.1f\" r=\"%.1f\" fill=\"none\" stroke=\"#e88152\" stroke-width=\"1.8\" stroke-dasharray=\"3 4\"/>\n", cx, cy, R * (-lo) / sp);
+    fprintf(f, "<circle cx=\"%.1f\" cy=\"%.1f\" r=\"%.1f\" fill=\"none\" stroke=\"#52a96a\" stroke-width=\"1.8\" stroke-dasharray=\"7 5\"/>\n", cx, cy, R * (1.0 - lo) / sp);
+    for (int i = 0; i < 8; i++) fprintf(f, "<line x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\" stroke=\"#dde3ec\" stroke-width=\"1\"/>\n", cx, cy, cx + R * cos(ang[i]), cy + R * sin(ang[i]));
+    svgTxt(f, cx + R * (-lo) / sp + 4.0, cy - 4.0, 10, "#e88152", "start", 600, "0");
+    svgTxt(f, cx + R * (0.5 - lo) / sp, cy + 12.0, 10, "#647084", "middle", 400, "0.5");
+    svgTxt(f, cx + R * (1.0 - lo) / sp + 4.0, cy - 4.0, 10, "#52a96a", "start", 600, "1");
+    int maxGhost = seg + (u > 0.85 ? 1 : 0);
+    for (int m = 0; m < maxGhost && m < nM; m++) {
+        if (m != 0 && m != 4 && m != 5 && m != 6 && m != 7) continue;
+        fputs("<polygon points=\"", f);
+        for (int i = 0; i < 8; i++) { double rd = R * clampD((M[m].axes[i] - lo) / sp, 0.0, 1.06); fprintf(f, "%s%.1f,%.1f", i ? " " : "", cx + rd * cos(ang[i]), cy + rd * sin(ang[i])); }
+        fputs("\" fill=\"none\" stroke=\"#5548b4\" stroke-opacity=\"0.14\" stroke-width=\"1.1\" stroke-linejoin=\"round\"/>\n", f);
+    }
+    fputs("<polygon points=\"", f);
+    for (int i = 0; i < 8; i++) { double rd = R * clampD((axPpo[i] - lo) / sp, 0.0, 1.06); fprintf(f, "%s%.1f,%.1f", i ? " " : "", cx + rd * cos(ang[i]), cy + rd * sin(ang[i])); }
+    fputs("\" fill=\"#68a8cc\" fill-opacity=\"0.06\" stroke=\"#68a8cc\" stroke-width=\"2.2\" stroke-linejoin=\"round\"/>\n", f);
+    for (int i = 0; i < 8; i++) { double rd = R * clampD((axPpo[i] - lo) / sp, 0.0, 1.06); fprintf(f, "<rect x=\"%.1f\" y=\"%.1f\" width=\"5\" height=\"5\" fill=\"#68a8cc\"/>\n", cx + rd * cos(ang[i]) - 2.5, cy + rd * sin(ang[i]) - 2.5); }
+    fputs("<polygon points=\"", f);
+    for (int i = 0; i < 8; i++) { double rd = R * clampD((axes[i] - lo) / sp, 0.0, 1.06); fprintf(f, "%s%.1f,%.1f", i ? " " : "", cx + rd * cos(ang[i]), cy + rd * sin(ang[i])); }
+    fputs("\" fill=\"#5548b4\" fill-opacity=\"0.14\" stroke=\"#5548b4\" stroke-width=\"2.8\" stroke-linejoin=\"round\"/>\n", f);
+    for (int i = 0; i < 8; i++) { double rd = R * clampD((axes[i] - lo) / sp, 0.0, 1.06); fprintf(f, "<circle cx=\"%.1f\" cy=\"%.1f\" r=\"3.6\" fill=\"#5548b4\"/>\n", cx + rd * cos(ang[i]), cy + rd * sin(ang[i])); }
+    for (int i = 0; i < 8; i++) {
+        double c = cos(ang[i]), s = sin(ang[i]), dist = R + (fabs(c) < 0.2 ? 22.0 : 21.0);
+        double x = cx + dist * c, y = cy + dist * s + (s < -0.5 ? -8.0 : s > 0.5 ? 6.0 : -2.0);
+        const char *an = c > 0.35 ? "start" : c < -0.35 ? "end" : "middle";
+        svgTxt(f, x, y, 13, "#243044", an, 500, "%s", CT[i]);
+        svgTxt(f, x, y + 14.0, 10, "#687489", an, 400, "n = %zu", ac[i]);
+    }
+    fprintf(f, "<circle cx=\"116\" cy=\"498\" r=\"4\" fill=\"#5548b4\"/>\n"); svgTxt(f, 125, 502, 11, "#243044", "start", 600, "OaK");
+    fprintf(f, "<rect x=\"176\" y=\"494\" width=\"7\" height=\"7\" fill=\"#68a8cc\"/>\n"); svgTxt(f, 188, 502, 11, "#637084", "start", 400, "PPO");
+    fprintf(f, "<line x1=\"236\" y1=\"498\" x2=\"254\" y2=\"498\" stroke=\"#e88152\" stroke-width=\"2\" stroke-dasharray=\"3 3\"/>\n"); svgTxt(f, 259, 502, 11, "#637084", "start", 400, "Random (0)");
+    fprintf(f, "<line x1=\"344\" y1=\"498\" x2=\"362\" y2=\"498\" stroke=\"#52a96a\" stroke-width=\"2\" stroke-dasharray=\"5 3\"/>\n"); svgTxt(f, 367, 502, 11, "#637084", "start", 400, "Oracle (1)");
+
+    fprintf(f, "<circle cx=\"551\" cy=\"82\" r=\"5\" fill=\"%s\"/>\n", meta->col);
+    svgTxt(f, 564, 88, 18, "#243044", "start", 700, "%s", meta->era);
+    svgTxt(f, 545, 108, 12, "#637084", "start", 400, "%s \xc2\xb7 %s", meta->date, meta->title);
+    fprintf(f, "<line x1=\"545\" y1=\"123\" x2=\"928\" y2=\"123\" stroke=\"#e2e8f0\" stroke-width=\"1\"/>\n");
+    svgTxt(f, 545, 142, 10, "#647084", "start", 700, "OVERALL RANKING \xc2\xb7 245 ENVS");
+    double vals[4] = { overall, 1.0, ppoAll, 0.0 };
+    int rk[4] = {0, 1, 2, 3};
+    for (int i = 0; i < 4; i++) for (int j = i + 1; j < 4; j++) if (vals[rk[j]] > vals[rk[i]]) { int t = rk[i]; rk[i] = rk[j]; rk[j] = t; }
+    double trkX = 636.0, trkW = 224.0, zeroX = trkX + trkW * (0.25 / 1.25);
+    for (int j = 0; j < 4; j++) {
+        int ai = rk[j]; double y = 166.0 + j * 34.0, sc = vals[ai];
+        double pct = clampD((sc + 0.25) / 1.25, 0.0, 1.0), vx = trkX + trkW * pct;
+        double bx = vx < zeroX ? vx : zeroX, bw = fabs(vx - zeroX); if (bw < 2.0) { bx = zeroX - 1.0; bw = 2.0; }
+        svgTxt(f, 545, y, 13, CL[ai], "start", 600, "%d. %s", j + 1, AG[ai]);
+        fprintf(f, "<rect x=\"%.1f\" y=\"%.1f\" width=\"%.1f\" height=\"10\" rx=\"2\" fill=\"#f1f5f9\" stroke=\"#e2e8f0\" stroke-width=\"1\"/>\n", trkX, y - 9.0, trkW);
+        fprintf(f, "<rect x=\"%.1f\" y=\"%.1f\" width=\"%.1f\" height=\"10\" rx=\"1.5\" fill=\"%s\" fill-opacity=\"0.88\"/>\n", bx, y - 9.0, bw, CL[ai]);
+        fprintf(f, "<line x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\" stroke=\"#e88152\" stroke-width=\"1.2\"/>\n", zeroX, y - 10.0, zeroX, y + 2.0);
+        svgMono(f, 928, y, 13, "#243044", "end", 600, "%.3f", sc);
+    }
+
+    fprintf(f, "<line x1=\"545\" y1=\"291\" x2=\"928\" y2=\"291\" stroke=\"#e2e8f0\" stroke-width=\"1\"/>\n");
+    char clk[48]; fmtClock(7840000000.0 / sps, clk, sizeof clk);
+    svgMono(f, 545, 315, 15, "#243044", "start", 700, "%s steps/s", fmtCommas(sps));
+    svgMono(f, 928, 315, 11, "#637084", "end", 400, "%s", clk);
+
+    double gx0 = 584.0, gx1 = 926.0, gy0 = 338.0, gy1 = 466.0;
+    static const double TLOG[5] = { 1e3, 1e4, 1e5, 1e6, 1e7 };
+    static const char *const TLBL[5] = { "1K", "10K", "100K", "1M", "10M" };
+    for (int i = 0; i < 5; i++) {
+        double y = spsYPos(TLOG[i], gy0, gy1);
+        fprintf(f, "<line x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\" stroke=\"#e2e8f0\" stroke-width=\"1\" stroke-dasharray=\"2 3\"/>\n", gx0, y, gx1, y);
+        svgTxt(f, gx0 - 6.0, y + 3.5, 10, "#647084", "end", 400, "%s", TLBL[i]);
+    }
+    fprintf(f, "<line x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\" stroke=\"#cbd5e1\" stroke-width=\"1\"/>\n", gx0, gy1, gx1, gy1);
+    double yPpo = spsYPos(ppoSps, gy0, gy1);
+    fprintf(f, "<line x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\" stroke=\"#68a8cc\" stroke-width=\"1.4\" stroke-dasharray=\"4 3\"/>\n", gx0, yPpo, gx1, yPpo);
+    svgTxt(f, gx0 + 5.0, yPpo - 5.0, 10, "#68a8cc", "start", 600, "PPO %.1fM", ppoSps / 1e6);
+
+    fputs("<polyline points=\"", f);
+    for (int i = 0; i < nM; i++) fprintf(f, "%s%.1f,%.1f", i ? " " : "", spsXPos((double)i, gx0, gx1, nM - 1), spsYPos(M[i].sps, gy0, gy1));
+    fputs("\" fill=\"none\" stroke=\"#cbd5e1\" stroke-width=\"1.4\" stroke-linejoin=\"round\"/>\n", f);
+
+    double curX = spsXPos(tPos, gx0, gx1, nM - 1), curY = spsYPos(sps, gy0, gy1);
+    fprintf(f, "<polygon points=\"%.1f,%.1f", gx0, gy1);
+    for (int i = 0; i <= seg; i++) fprintf(f, " %.1f,%.1f", spsXPos((double)i, gx0, gx1, nM - 1), spsYPos(M[i].sps, gy0, gy1));
+    fprintf(f, " %.1f,%.1f %.1f,%.1f\" fill=\"#5548b4\" fill-opacity=\"0.10\"/>\n", curX, curY, curX, gy1);
+
+    fputs("<polyline points=\"", f);
+    for (int i = 0; i <= seg; i++) fprintf(f, "%s%.1f,%.1f", i ? " " : "", spsXPos((double)i, gx0, gx1, nM - 1), spsYPos(M[i].sps, gy0, gy1));
+    fprintf(f, " %.1f,%.1f\" fill=\"none\" stroke=\"#5548b4\" stroke-width=\"2.4\" stroke-linejoin=\"round\"/>\n", curX, curY);
+    for (int i = 0; i <= seg; i++) fprintf(f, "<circle cx=\"%.1f\" cy=\"%.1f\" r=\"2.4\" fill=\"#5548b4\"/>\n", spsXPos((double)i, gx0, gx1, nM - 1), spsYPos(M[i].sps, gy0, gy1));
+    fprintf(f, "<circle cx=\"%.1f\" cy=\"%.1f\" r=\"5.5\" fill=\"#5548b4\" fill-opacity=\"0.22\"/><circle cx=\"%.1f\" cy=\"%.1f\" r=\"3.4\" fill=\"#5548b4\" stroke=\"#ffffff\" stroke-width=\"1.3\"/>\n", curX, curY, curX, curY);
+
+    static const int XT[4] = { 0, 4, 6, 12 };
+    static const char *const XL[4] = { "Apr", "Jul", "Sep", "Nov" };
+    static const char *const XA[4] = { "start", "middle", "middle", "end" };
+    for (int i = 0; i < 4; i++) svgTxt(f, spsXPos((double)XT[i], gx0, gx1, nM - 1), 482, 11, "#647084", XA[i], 400, "%s", XL[i]);
+
+    fputs("</g></svg>\n", f);
+}
 static void cmdRadar(void) {
-    static const char *const AG[4] = {"OaK","Oracle","PPO","Random"}, *const CL[4] = {"#5548b4","#52a96a","#68a8cc","#e88152"}, *const CT[8] = {"control","navigation","memory","decision","prediction","world","games","puzzles"}, *const PN[3] = {"oracle","ppo","random"};
+    static const char *const CT[8] = {"control","navigation","memory","decision","prediction","world","games","puzzles"}, *const PN[3] = {"oracle","ppo","random"};
+    static const RadarStep HIST[12] = {
+        {"Apr 8, 2026", "Meta \xc2\xb7 Muse Spark", "#ec4899", "First prototype \xc2\xb7 uncentered TD", 650.0, -0.007129341102548437, {0.0011315957168112972, -0.031028943885240884, 0.008656356354805715, -0.3249959927888051, 0.09032891951316875, -0.03752877416184193, 0.07359881728158509, 0.1052759174122809}},
+        {"Apr 14, 2026", "GPT-5.4", "#10b981", "One-kernel runtime \xc2\xb7 meta-steps", 1017.0, -0.05791076137249011, {-0.2799973824460771, 0.07057204820702828, -0.07109855935228099, -0.367457128558879, 0.02151400042736986, -0.046011431544395825, 0.07901203197562938, 0.10510537737064021}},
+        {"Apr 19, 2026", "Opus 4.7 \xc2\xb7 Cursor", "#f59e0b", "Deep Fourier + MetaOptimize", 1615.0, -0.02746495871866456, {-0.061247958873323044, 0.010938548455731598, -0.03253135649543435, -0.2629677251566249, -0.030850871293586653, 0.028133422054828914, 0.049025188890840225, 0.07678602145736751}},
+        {"Apr 26, 2026", "Codex \xc2\xb7 GPT-5.5", "#14b8a6", "FC-STOMP walking \xc2\xb7 Metal", 3772.0, -0.016827817468461393, {-0.14511590822025663, 0.07095927792765863, 0.0012820707342198422, -0.17278170758510517, -0.028795412711621678, -0.03703035244512134, 0.05692834250797311, 0.10511150300544371}},
+        {"Jul 5, 2026", "Claude Fable 5", "#a855f7", "Mark VIII \xc2\xb7 tanh-bounded actor", 470000.0, 0.043968358203975384, {-0.18746523110142577, 0.0319719228316203, -0.020098685647504333, 0.07095938078448118, 0.23219595797671133, -0.04036431187671938, 0.11255222278517994, 0.10597508297847892}},
+        {"Sep 14, 2026", "Claude Opus 5", "#8b5cf6", "Metal presets \xc2\xb7 twin model", 917000.0, 0.35848988076069993, {0.358801382635306, 0.307356886130711, 0.48353723570462614, 0.7305006330294214, 0.47945441263292277, 0.1844772702947128, 0.18237894081803854, 0.17401383184615382}},
+        {"Sep 23, 2026", "Claude Opus 5.5", "#6366f1", "C engine \xc2\xb7 245-env debut", 4464909.0, 0.362, {0.438, 0.240, 0.473, 0.739, 0.470, 0.181, 0.186, 0.170}},
+        {"Sep 26, 2026", "Claude Opus 5.5", "#6366f1", "Q-cell arm overtakes PPO", 6324857.0, 0.525, {0.648, 0.492, 0.575, 0.882, 0.824, 0.296, 0.263, 0.382}},
+        {"Nov 19, 2026", "Claude Opus 5.5 \xc2\xb7 Wave 1", "#3b82f6", "Dyna-PS + NEON SIMD engine", 7205505.0, 0.539, {0.646, 0.591, 0.570, 0.889, 0.849, 0.297, 0.267, 0.384}},
+        {"Nov 20, 2026", "Claude Opus 5.5 \xc2\xb7 Wave 2", "#3b82f6", "L1 SIMD + 32K world model", 8636290.0, 0.546, {0.657, 0.618, 0.600, 0.886, 0.851, 0.298, 0.263, 0.382}},
+        {"Nov 20, 2026", "Claude Opus 5.5 \xc2\xb7 Waves 3\xe2\x80\x93""5", "#2563eb", "SwiGLU hidden units + decay", 9325948.0, 0.552, {0.673, 0.619, 0.607, 0.887, 0.849, 0.302, 0.272, 0.383}},
+        {"Nov 20, 2026", "Claude Opus 5.5 \xc2\xb7 Waves 6\xe2\x80\x93""8", "#2563eb", "Speed Core 6.1 + Euclid", 11725835.0, 0.555, {0.693, 0.619, 0.607, 0.887, 0.849, 0.302, 0.273, 0.383}}
+    };
     char *best = readLine(pf("%s/best", REPO)); Rec *oak = loadRec(pf("%s/%s", BENCH, best)); JV *lk = jFile(pf("%s/%s/baselines.json", BENCH, best)); RCache rc = {0};
     char *ea[] = { pf("%s/%s/oak", BENCH, best),"envs",NULL }, *eo = NULL; if (runProc(ea, REPO, &eo, 1, false)) die("envs"); JV *cj = jParse(eo); free(eo);
     size_t ne = oak->nBlk; struct { char env[96], cat[32]; double m[4]; } *rs = xcal(ne, sizeof *rs); double sps[4] = { oak->sps, 0, 0, 0 };
@@ -695,32 +844,47 @@ static void cmdRadar(void) {
         double tl = 0.0, tt = 0.0; for (size_t k = 0u; k < np; k++) { tl += pl[k].ln; tt += pl[k].ln / pl[k].r->sps; } sps[pi + 1] = tl / tt;
     }
     for (size_t e = 0u; e < ne; e++) { const EBlk *b = &oak->blks[e]; snprintf(rs[e].env, 96u, "%s", b->id); rs[e].m[0] = meanA(oak->score + b->base, b->s1 - b->s0 + 1u); for (size_t i = 0u; i < cj->n; i++) if (!strcmp(jGet(cj->a[i], "envId")->s, b->id)) { snprintf(rs[e].cat, 32u, "%s", jGet(cj->a[i], "category")->s); break; } }
-    jFree(cj); jFree(lk); rcFree(&rc); uint32_t si = 0u, cut = oak->steps > OAK_TERMINAL ? oak->steps - OAK_TERMINAL : 0u; for (uint32_t i = 0u; i < oak->nEnd; i++) if (oak->ends[i] <= cut) si = i;
-    char wb[32], sb[32]; strcpy(wb, fmtCommas((double)(oak->ends[oak->nEnd - 1u] - oak->ends[si]))); strcpy(sb, fmtCommas((double)oak->steps));
-    double ax[9][4] = {{0}}, cx = 430.0, cy = 390.0, R = 240.0, lo = -0.25, sp = 1.25, ang[8], cols[8]; size_t ac[9] = {0}, ah[8] = {0};
-    for (size_t e = 0u; e < ne; e++) { double den = rs[e].m[1] - rs[e].m[3], nm[4]; for (int a = 0; a < 4; a++) nm[a] = (rs[e].m[a] - rs[e].m[3]) / den; int ci = 0; while (ci < 8 && strcmp(rs[e].cat, CT[ci])) ci++; ac[ci]++; ac[8]++; for (int a = 0; a < 4; a++) { ax[ci][a] += nm[a]; ax[8][a] += nm[a]; } if (nm[0] > nm[2]) ah[ci]++; }
-    for (int g = 0; g < 9; g++) for (int a = 0; a < 4; a++) ax[g][a] /= (double)ac[g]; for (int i = 0; i < 8; i++) { ang[i] = -OAK_PI / 2.0 + 2.0 * OAK_PI * i / 8.0; cols[i] = 330.0 + i * 750.0 / 7.0; }
-    FILE *svg = fopen(pf("%s/oak-performance-radar.svg", REPO), "wb"); if (!svg) die("svg");
-    fprintf(svg, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1250\" height=\"930\" viewBox=\"0 0 1250 930\" role=\"img\" aria-labelledby=\"title desc\">\n<title id=\"title\">OaK and PPO across the 8 environment categories</title>\n<desc id=\"desc\">Mean normalized reward per step over the final %s steps of the %s-step best recording, one axis per declared category with its environment count, Random at 0 and Oracle at 1. Outlines only: the polygon area is not the score. The overall ranking is the equal-weight mean over all %zu environments.</desc>\n<rect width=\"1250\" height=\"930\" fill=\"#ffffff\"/>\n<g font-family=\"Arial, Helvetica, sans-serif\" fill=\"#243044\">\n", wb, sb, ne);
-    svgTxt(svg, 54, 55, 30, "#243044", "start", 600, "Policy comparison"); svgTxt(svg, 54, 86, 17, "#637084", "start", 400, "Mean normalized reward per step \xc2\xb7 %zu environments \xc2\xb7 best recording %.9s", ne, best);
-    for (int i = 1; i <= 3; i++) fprintf(svg, "<circle cx=\"430\" cy=\"390\" r=\"%.1f\" fill=\"none\" stroke=\"#cbd2dc\" stroke-width=\"1\" stroke-dasharray=\"2 4\"/>\n", R * (0.25 * i - lo) / sp);
-    fprintf(svg, "<circle cx=\"430\" cy=\"390\" r=\"%.1f\" fill=\"none\" stroke=\"%s\" stroke-width=\"2.5\" stroke-dasharray=\"3 5\"/>\n<circle cx=\"430\" cy=\"390\" r=\"%.1f\" fill=\"none\" stroke=\"%s\" stroke-width=\"2.5\" stroke-dasharray=\"9 6\"/>\n", R * (-lo) / sp, CL[3], R * (1.0 - lo) / sp, CL[1]);
-    for (int i = 0; i < 8; i++) fprintf(svg, "<path d=\"M 430 390 L %.2f %.2f\" stroke=\"#d0d6df\" stroke-width=\"1\"/>\n", cx + R * cos(ang[i]), cy + R * sin(ang[i]));
-    for (int p = 0; p < 2; p++) {
-        int a = p ? 0 : 2; fputs("<polygon points=\"", svg); for (int i = 0; i < 8; i++) { double rd = R * (ax[i][a] - lo) / sp; fprintf(svg, "%s%.2f,%.2f", i ? " " : "", cx + rd * cos(ang[i]), cy + rd * sin(ang[i])); } fprintf(svg, "\" fill=\"none\" stroke=\"%s\" stroke-width=\"3.5\" stroke-linejoin=\"round\"/>\n", CL[a]);
-        for (int i = 0; i < 8; i++) { double rd = R * (ax[i][a] - lo) / sp, x = cx + rd * cos(ang[i]), y = cy + rd * sin(ang[i]); if (a == 2) fprintf(svg, "<rect x=\"%.2f\" y=\"%.2f\" width=\"8\" height=\"8\" fill=\"%s\"/>\n", x - 4.0, y - 4.0, CL[a]); else fprintf(svg, "<circle cx=\"%.2f\" cy=\"%.2f\" r=\"5\" fill=\"%s\"/>\n", x, y, CL[a]); }
+    jFree(cj); jFree(lk); rcFree(&rc);
+    double ax[9][4] = {{0}}, axPpo[8]; size_t ac[9] = {0};
+    for (size_t e = 0u; e < ne; e++) { double den = rs[e].m[1] - rs[e].m[3], nm[4]; for (int a = 0; a < 4; a++) nm[a] = (rs[e].m[a] - rs[e].m[3]) / den; int ci = 0; while (ci < 8 && strcmp(rs[e].cat, CT[ci])) ci++; ac[ci]++; ac[8]++; for (int a = 0; a < 4; a++) { ax[ci][a] += nm[a]; ax[8][a] += nm[a]; } }
+    for (int g = 0; g < 9; g++) for (int a = 0; a < 4; a++) ax[g][a] /= (double)ac[g];
+    for (int i = 0; i < 8; i++) axPpo[i] = ax[i][2];
+    RadarStep M[13]; for (int i = 0; i < 12; i++) M[i] = HIST[i];
+    M[12] = (RadarStep){ "Current best", "Claude Opus 5.5 \xc2\xb7 Waves 9\xe2\x80\x93""11", "#06b6d4", xdup(pf("R-Max + %.1fM SPS core", sps[0] / 1e6)), sps[0], ax[8][0], {0} };
+    for (int i = 0; i < 8; i++) M[12].axes[i] = ax[i][0];
+    char fd[PATH_MAX]; snprintf(fd, sizeof fd, "%s/.build/radar-frames", REPO); rmRf(fd); mkdirP(fd);
+    size_t nf = 0u;
+    for (int seg = 0; seg < 12; seg++) {
+        int steps = seg < 8 ? 10 : 6;
+        for (int st = 0; st < steps; st++) {
+            double u = smoothD((double)st / (double)steps);
+            FILE *sf = fopen(pf("%s/f%04zu.svg", fd, nf), "wb"); if (!sf) die("frame svg");
+            drawRadarFrame(sf, M, 13, seg, u, ac, axPpo, ax[8][2], sps[2], best);
+            fclose(sf);
+            nf++;
+        }
     }
-    for (int i = 0; i < 5; i++) svgTxt(svg, cx + R * (0.25 * i - lo) / sp - 2.0, cy + 21.0, 13, "#647084", "middle", 400, "%g", 0.25 * i);
-    svgTxt(svg, 422, 412, 12, "#647084", "end", 400, "\xe2\x88\x92""0.25"); svgTxt(svg, cx + R * (-lo) / sp + 6.0, 382, 12, CL[3], "start", 600, "Random"); svgTxt(svg, cx + R * (1.0 - lo) / sp + 6.0, 382, 12, CL[1], "start", 600, "Oracle");
-    for (int i = 0; i < 8; i++) { double x = cx + (R + 40.0) * cos(ang[i]), y = cy + (R + 40.0) * sin(ang[i]); const char *an = cos(ang[i]) > 0.35 ? "start" : cos(ang[i]) < -0.35 ? "end" : "middle"; svgTxt(svg, x, y, 20, "#243044", an, 400, "%s", CT[i]); svgTxt(svg, x, y + 21.0, 14, "#687489", an, 400, "n = %zu", ac[i]); }
-    int rk[4] = {0,1,2,3}; for (int i = 0; i < 4; i++) for (int j = i + 1; j < 4; j++) if (ax[8][rk[j]] > ax[8][rk[i]]) { int t = rk[i]; rk[i] = rk[j]; rk[j] = t; }
-    svgTxt(svg, 900, 222, 24, "#243044", "start", 600, "Overall ranking"); svgTxt(svg, 900, 248, 15, "#637084", "start", 400, "equal weight over all %zu environments", ne);
-    for (int j = 0; j < 4; j++) { int a = rk[j], y = 300 + j * 76; svgTxt(svg, 900, y, 20, CL[a], "start", 600, "%d. %s", j + 1, AG[a]); svgTxt(svg, 1180, y, 20, "#243044", "end", 400, "%.3f", ax[8][a]); if (ax[8][a] > 0.0) fprintf(svg, "<rect x=\"900\" y=\"%d\" width=\"%.2f\" height=\"13\" fill=\"%s\"/>\n", y + 12, 280.0 * ax[8][a], CL[a]); else fprintf(svg, "<path d=\"M 900 %d v 17\" stroke=\"%s\" stroke-width=\"2\"/>\n", y + 10, CL[a]); svgTxt(svg, 900, y + 46, 16, "#637084", "start", 400, "%s steps/s", fmtCommas(sps[a])); }
-    svgTxt(svg, 900, 621, 15, "#637084", "start", 400, "steps per second; baselines lane-weighted over their recordings");
-    svgTxt(svg, 54, 745, 17, "#243044", "start", 600, "Axis scores"); for (int i = 0; i < 8; i++) svgTxt(svg, cols[i], 745, 15, "#243044", "middle", 400, "%s", CT[i]);
-    for (int j = 0; j < 2; j++) { int a = j ? 2 : 0, y = 775 + j * 26; svgTxt(svg, 54, y, 17, CL[a], "start", 600, "%s", AG[a]); for (int i = 0; i < 8; i++) svgTxt(svg, cols[i], y, 16, "#243044", "middle", 400, "%.3f", ax[i][a]); }
-    svgTxt(svg, 54, 827, 15, "#637084", "start", 400, "OaK ahead of PPO on"); for (int i = 0; i < 8; i++) svgTxt(svg, cols[i], 827, 15, "#637084", "middle", 400, "%zu of %zu", ah[i], ac[i]);
-    svgTxt(svg, 54, 904, 15, "#637084", "start", 400, "Equal weight per environment \xc2\xb7 outlines, not areas \xc2\xb7 Random = 0 \xc2\xb7 Oracle = 1 \xc2\xb7 final %s of %s steps", wb, sb); fputs("</g></svg>\n", svg); fclose(svg);
+    FILE *sf = fopen(pf("%s/f%04zu.svg", fd, nf), "wb"); if (!sf) die("final svg");
+    drawRadarFrame(sf, M, 13, 11, 1.0, ac, axPpo, ax[8][2], sps[2], best);
+    fclose(sf);
+    nf++;
+    long nc = sysconf(_SC_NPROCESSORS_ONLN); size_t nt = (size_t)(nc < 1 ? 1 : nc); if (nt > 10u) nt = 10u; if (nt > nf) nt = nf;
+    RPool rp = { fd, nf, 0u, 0 }; pthread_t *ts = xcal(nt, sizeof *ts);
+    for (size_t t = 0u; t < nt; t++) pthread_create(&ts[t], NULL, rsvgWork, &rp);
+    for (size_t t = 0u; t < nt; t++) pthread_join(ts[t], NULL);
+    free(ts); if (rp.fail) die("resvg failed");
+    char *gif = xdup(pf("%s/oak-performance-radar.gif", REPO)), *tmpGif = xdup(pf("%s/.oak-performance-radar.%d.gif", REPO, (int)getpid()));
+    char **av = xmal((nf + 24u) * sizeof *av); char **fn = xmal(nf * sizeof *fn); size_t ai = 0u;
+    av[ai++] = "magick"; av[ai++] = "-delay"; av[ai++] = "8";
+    for (size_t i = 0u; i + 1u < nf; i++) { fn[i] = xdup(pf("%s/f%04zu.png", fd, i)); av[ai++] = fn[i]; }
+    av[ai++] = "-delay"; av[ai++] = "350"; fn[nf - 1u] = xdup(pf("%s/f%04zu.png", fd, nf - 1u)); av[ai++] = fn[nf - 1u];
+    av[ai++] = "+dither"; av[ai++] = "-colors"; av[ai++] = "96"; av[ai++] = "+remap";
+    av[ai++] = "-layers"; av[ai++] = "OptimizePlus"; av[ai++] = "-layers"; av[ai++] = "OptimizeTransparency";
+    av[ai++] = "-loop"; av[ai++] = "0"; av[ai++] = tmpGif; av[ai++] = NULL;
+    if (runProc(av, NULL, NULL, 0, false)) { unlink(tmpGif); for (size_t i = 0u; i < nf; i++) free(fn[i]); free(fn); free(av); free(tmpGif); free(gif); die("magick failed"); }
+    for (size_t i = 0u; i < nf; i++) free(fn[i]); free(fn); free(av);
+    if (rename(tmpGif, gif)) { unlink(tmpGif); free(tmpGif); free(gif); die("rename gif"); }
+    free(tmpGif); free(gif); rmRf(fd); free((void *)M[12].title);
     char rmP[PATH_MAX]; snprintf(rmP, sizeof rmP, "%s/README.md", REPO); char *rm = readAll(rmP, NULL);
     const char *mk = "## Best recording\n", *hd = strstr(rm, mk); if (!hd) die("README");
     FILE *rf = fopen(rmP, "wb"); if (!rf) die("README");
