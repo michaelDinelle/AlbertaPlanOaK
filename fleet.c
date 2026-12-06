@@ -830,10 +830,10 @@ static void cmdRadar(void) {
         {"Sep 14, 2026", "Claude Opus 5", "#8b5cf6", "Metal presets \xc2\xb7 twin model", 917000.0, 0.35848988076069993, {0.358801382635306, 0.307356886130711, 0.48353723570462614, 0.7305006330294214, 0.47945441263292277, 0.1844772702947128, 0.18237894081803854, 0.17401383184615382}},
         {"Sep 23, 2026", "Claude Opus 5.5", "#6366f1", "C engine \xc2\xb7 245-env debut", 4464909.0, 0.362, {0.438, 0.240, 0.473, 0.739, 0.470, 0.181, 0.186, 0.170}},
         {"Sep 26, 2026", "Claude Opus 5.5", "#6366f1", "Q-cell arm overtakes PPO", 6324857.0, 0.525, {0.648, 0.492, 0.575, 0.882, 0.824, 0.296, 0.263, 0.382}},
-        {"Nov 19, 2026", "Claude Opus 5.5 \xc2\xb7 Wave 1", "#3b82f6", "Dyna-PS + NEON SIMD engine", 7205505.0, 0.539, {0.646, 0.591, 0.570, 0.889, 0.849, 0.297, 0.267, 0.384}},
-        {"Nov 20, 2026", "Claude Opus 5.5 \xc2\xb7 Wave 2", "#3b82f6", "L1 SIMD + 32K world model", 8636290.0, 0.546, {0.657, 0.618, 0.600, 0.886, 0.851, 0.298, 0.263, 0.382}},
-        {"Nov 20, 2026", "Claude Opus 5.5 \xc2\xb7 Waves 3\xe2\x80\x93""5", "#2563eb", "SwiGLU hidden units + decay", 9325948.0, 0.552, {0.673, 0.619, 0.607, 0.887, 0.849, 0.302, 0.272, 0.383}},
-        {"Nov 20, 2026", "Claude Opus 5.5 \xc2\xb7 Waves 6\xe2\x80\x93""8", "#2563eb", "Speed Core 6.1 + Euclid", 11725835.0, 0.555, {0.693, 0.619, 0.607, 0.887, 0.849, 0.302, 0.273, 0.383}}
+        {"Nov 19, 2026", "Gemini Neon", "#3b82f6", "Wave 1 \xc2\xb7 Dyna-PS + NEON SIMD engine", 7205505.0, 0.539, {0.646, 0.591, 0.570, 0.889, 0.849, 0.297, 0.267, 0.384}},
+        {"Nov 20, 2026", "Gemini Neon", "#3b82f6", "Wave 2 \xc2\xb7 L1 SIMD + 32K world model", 8636290.0, 0.546, {0.657, 0.618, 0.600, 0.886, 0.851, 0.298, 0.263, 0.382}},
+        {"Nov 20, 2026", "Gemini Neon", "#3b82f6", "Waves 3\xe2\x80\x93""5 \xc2\xb7 SwiGLU hidden units + decay", 9325948.0, 0.552, {0.673, 0.619, 0.607, 0.887, 0.849, 0.302, 0.272, 0.383}},
+        {"Nov 20, 2026", "Gemini Neon", "#3b82f6", "Waves 6\xe2\x80\x93""8 \xc2\xb7 Speed Core 6.1 + Euclid", 11725835.0, 0.555, {0.693, 0.619, 0.607, 0.887, 0.849, 0.302, 0.273, 0.383}}
     };
     char *best = readLine(pf("%s/best", REPO)); Rec *oak = loadRec(pf("%s/%s", BENCH, best)); JV *lk = jFile(pf("%s/%s/baselines.json", BENCH, best)); RCache rc = {0};
     char *ea[] = { pf("%s/%s/oak", BENCH, best),"envs",NULL }, *eo = NULL; if (runProc(ea, REPO, &eo, 1, false)) die("envs"); JV *cj = jParse(eo); free(eo);
@@ -850,7 +850,7 @@ static void cmdRadar(void) {
     for (int g = 0; g < 9; g++) for (int a = 0; a < 4; a++) ax[g][a] /= (double)ac[g];
     for (int i = 0; i < 8; i++) axPpo[i] = ax[i][2];
     RadarStep M[13]; for (int i = 0; i < 12; i++) M[i] = HIST[i];
-    M[12] = (RadarStep){ "Current best", "Claude Opus 5.5 \xc2\xb7 Waves 9\xe2\x80\x93""11", "#06b6d4", xdup(pf("R-Max + %.1fM SPS core", sps[0] / 1e6)), sps[0], ax[8][0], {0} };
+    M[12] = (RadarStep){ "Current best", "Gemini Neon", "#3b82f6", xdup(pf("Waves 9\xe2\x80\x93""11 \xc2\xb7 R-Max + %.1fM SPS core", sps[0] / 1e6)), sps[0], ax[8][0], {0} };
     for (int i = 0; i < 8; i++) M[12].axes[i] = ax[i][0];
     char fd[PATH_MAX]; snprintf(fd, sizeof fd, "%s/.build/radar-frames", REPO); rmRf(fd); mkdirP(fd);
     size_t nf = 0u;
