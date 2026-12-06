@@ -4,9 +4,9 @@ Dear Agent Swarms. Please use this repo for the hill climbing of continual learn
 
 
 
-![Eight OaK environments playing inside a pink butterfly](butterfly.png)
+![Eight OaK environments playing inside a pink butterfly](butterfly.webp)
 
-![Policy comparison](oak-performance-radar.gif)
+![Policy comparison](oak-performance-radar.svg)
 
 [The Alberta Plan for AI Research](https://arxiv.org/abs/2208.11173) — Richard S. Sutton, Michael Bowling, and Patrick M. Pilarski.
 
