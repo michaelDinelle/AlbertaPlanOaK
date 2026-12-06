@@ -26,10 +26,16 @@ static uint32_t g_extraCapWords;
 static uint32_t *g_initExtra;
 static uint32_t *g_initExtraRaw;
 static uint32_t g_initExtraCapWords;
+static uint32_t *g_scanExtra;
+static uint32_t *g_scanExtraRaw;
+static uint32_t g_scanExtraCapWords;
 static uint32_t *g_evalBuf;
 static size_t g_evalCap;
+static uint32_t *g_scanBuf;
+static size_t g_scanCap;
 static Lane g_evalLane;
 static Lane g_initLane;
+static Lane g_scanLane;
 
 static BundleSlot g_slots[OAK_SLOTS];
 static uint32_t g_activeSlot;
@@ -38,6 +44,9 @@ static uint32_t g_lastControls;
 static uint32_t g_cursorValid;
 static uint32_t g_cursorSlot;
 static uint32_t g_cursorStep;
+static uint32_t g_scanCursorValid;
+static uint32_t g_scanCursorSlot;
+static uint32_t g_scanCursorStep;
 
 static void ensure_shared_alloc(void) {
     if (!g_shared) {
@@ -91,12 +100,31 @@ static void ensure_init_extra_cap(uint32_t extraWords) {
     g_initExtraCapWords = extraWords;
 }
 
+static void ensure_scan_extra_cap(uint32_t extraWords) {
+    if (extraWords <= g_scanExtraCapWords) return;
+    g_scanCursorValid = 0u;
+    free(g_scanExtraRaw);
+    size_t allocWords = (size_t)extraWords + 64u;
+    g_scanExtraRaw = (uint32_t *)calloc(allocWords, 4u);
+    if (!g_scanExtraRaw) __builtin_trap();
+    g_scanExtra = (uint32_t *)(((uintptr_t)g_scanExtraRaw + 63u) & ~(uintptr_t)63u);
+    g_scanExtraCapWords = extraWords;
+}
+
 static void ensure_eval_cap(size_t need) {
     if (need <= g_evalCap) return;
     free(g_evalBuf);
     g_evalBuf = (uint32_t *)malloc(need);
     if (!g_evalBuf) __builtin_trap();
     g_evalCap = need;
+}
+
+static void ensure_scan_cap(size_t need) {
+    if (need <= g_scanCap) return;
+    free(g_scanBuf);
+    g_scanBuf = (uint32_t *)malloc(need);
+    if (!g_scanBuf) __builtin_trap();
+    g_scanCap = need;
 }
 
 static uint8_t *resize_buf(uint8_t *ptr, size_t *cap, size_t need) {
@@ -169,12 +197,14 @@ EMSCRIPTEN_KEEPALIVE uint32_t wasm_load_all_shared(const uint8_t *src, uint32_t 
     for (uint32_t i = 0u; i < OAK_ENV_TABLE_COUNT; i++) g_sharedBuilt[i] = 1u;
     g_allSharedLoaded = 1u;
     g_cursorValid = 0u;
+    g_scanCursorValid = 0u;
     return 1u;
 }
 
 EMSCRIPTEN_KEEPALIVE uint32_t wasm_width(void) { return g_lastWidth; }
 EMSCRIPTEN_KEEPALIVE uint32_t wasm_controls(void) { return g_lastControls; }
 EMSCRIPTEN_KEEPALIVE uint32_t *wasm_eval_buf_ptr(void) { return g_evalBuf; }
+EMSCRIPTEN_KEEPALIVE uint32_t *wasm_scan_buf_ptr(void) { return g_scanBuf; }
 
 EMSCRIPTEN_KEEPALIVE uint32_t wasm_init_frame(uint32_t envId, uint32_t seed, uint32_t horizon) {
     const EnvSpec *spec = spec_by_id(envId);
@@ -217,6 +247,7 @@ EMSCRIPTEN_KEEPALIVE uint32_t wasm_slot_begin(uint32_t slot, const uint8_t *hdrB
     ensure_extra_cap(extraWords);
     ensure_eval_cap((size_t)OAK_EVAL_CAP * width * 4u);
     if (g_cursorValid && g_cursorSlot == slot) g_cursorValid = 0u;
+    if (g_scanCursorValid && g_scanCursorSlot == slot) g_scanCursorValid = 0u;
     BundleSlot *b = &g_slots[slot];
     b->spec = spec;
     b->seed = h.seed;
@@ -279,6 +310,7 @@ EMSCRIPTEN_KEEPALIVE uint32_t wasm_slot_select(uint32_t slot) {
 EMSCRIPTEN_KEEPALIVE void wasm_slot_free(uint32_t slot) {
     if (slot >= OAK_SLOTS) return;
     if (g_cursorValid && g_cursorSlot == slot) g_cursorValid = 0u;
+    if (g_scanCursorValid && g_scanCursorSlot == slot) g_scanCursorValid = 0u;
     BundleSlot *b = &g_slots[slot];
     free(b->actionBuf);
     free(b->ckptBuf);
@@ -366,5 +398,57 @@ EMSCRIPTEN_KEEPALIVE uint32_t wasm_eval_range(uint32_t startStep, uint32_t count
     g_cursorValid = 1u;
     g_cursorSlot = g_activeSlot;
     g_cursorStep = cur;
+    return emitted;
+}
+
+EMSCRIPTEN_KEEPALIVE uint32_t wasm_scan_range(uint32_t slot, uint32_t startStep, uint32_t count) {
+    if (slot >= OAK_SLOTS) return 0u;
+    const BundleSlot *b = &g_slots[slot];
+    if (!b->used || !b->spec || startStep > b->loadedSteps || count == 0u) return 0u;
+    if (count > OAK_EVAL_CAP) count = OAK_EVAL_CAP;
+    ensure_scan_extra_cap(b->extraWords);
+    ensure_scan_cap((size_t)OAK_EVAL_CAP * b->width * 4u);
+    uint32_t endStep = startStep + count - 1u;
+    if (endStep > b->loadedSteps) endStep = b->loadedSteps;
+    uint32_t ckptIdx = (b->ckptStride < b->horizon) ? (startStep / b->ckptStride) : 0u;
+    if (ckptIdx > b->ckptCount) ckptIdx = b->ckptCount;
+    uint32_t base = ckptIdx * b->ckptStride;
+    uint32_t cur;
+    if (g_scanCursorValid && g_scanCursorSlot == slot && g_scanCursorStep <= startStep && g_scanCursorStep >= base) {
+        cur = g_scanCursorStep;
+    } else {
+        if (base == 0u) {
+            init_env_lane(b->spec, b->seed, b->horizon, b->extraWords, &g_scanLane, g_scanExtra);
+        } else {
+            load_ckpt(b, ckptIdx - 1u, &g_scanLane, g_scanExtra);
+        }
+        cur = base;
+    }
+    const EnvSpec *s = b->spec;
+    uint32_t env = s->id, seed = b->seed;
+    const float *shared = g_shared + env_sharedOffset(env);
+    uint32_t emitted = 0u;
+    float ctrl[OAK_ENV_ACT_MAX] = {0};
+    if (cur == startStep) {
+        if (startStep > 0u) load_action(b, startStep - 1u, ctrl);
+        pack_frame(s, b->controls, &g_scanLane, g_scanExtra, ctrl, g_scanBuf);
+        emitted = 1u;
+    }
+    while (cur < endStep) {
+        load_action(b, cur, ctrl);
+        uint32_t done = 0u;
+        float reward = env_step(env, seed, cur + 1u, ctrl, g_scanLane.words, g_scanExtra, g_scanLane.obs, &done, shared);
+        g_scanLane.tally.done = done;
+        g_scanLane.tally.reward = reward;
+        g_scanLane.tally.step = cur + 1u;
+        cur += 1u;
+        if (cur >= startStep) {
+            pack_frame(s, b->controls, &g_scanLane, g_scanExtra, ctrl, g_scanBuf + (size_t)emitted * b->width);
+            emitted++;
+        }
+    }
+    g_scanCursorValid = 1u;
+    g_scanCursorSlot = slot;
+    g_scanCursorStep = cur;
     return emitted;
 }

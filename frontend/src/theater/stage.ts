@@ -165,6 +165,10 @@ export function mountStage(container: HTMLElement): Stage {
   let glassDirty = true;
   let glassCountdown = 0;
   let dragging = false;
+  let lastDragMoveAt = 0;
+  let dragDecodedAnchor = -1;
+  let bufferingSince = 0;
+  let lastNudgeAt = 0;
   let lastWall = 0;
   let lastIndex = -1;
   let hasPrevious = false;
@@ -224,12 +228,24 @@ export function mountStage(container: HTMLElement): Stage {
     }
   };
   let lastPublishedFrames = -1;
-  let lastPublishedTicks = -1;
+  let lastPublishedTicks: Tick[] | null = null;
   let lastGlassSig = '';
   const markGlassDirty = (): void => { glassDirty = true; };
+  const releaseDrag = (): void => {
+    if (!dragging || destroyed) return;
+    seekPosition(position, false);
+  };
+  const checkDragButtons = (event: PointerEvent): void => {
+    if (dragging && event.buttons === 0) seekPosition(position, false);
+  };
   const observer = new ResizeObserver(() => { sizeDirty = true; glassDirty = true; });
   observer.observe(container);
   window.addEventListener('resize', markGlassDirty);
+  window.addEventListener('pointerup', releaseDrag, true);
+  window.addEventListener('pointercancel', releaseDrag, true);
+  window.addEventListener('mouseup', releaseDrag, true);
+  window.addEventListener('blur', releaseDrag);
+  window.addEventListener('pointermove', checkDragButtons, true);
 
   const resetCursor = (): void => {
     lastIndex = -1;
@@ -240,6 +256,13 @@ export function mountStage(container: HTMLElement): Stage {
     if (recording === null || target === null) return;
     dragging = activeDrag;
     position = Math.min(target.horizon, Math.max(0, next));
+    if (activeDrag) {
+      lastDragMoveAt = performance.now();
+      dragDecodedAnchor = -1;
+    } else {
+      dragDecodedAnchor = -1;
+      bufferingSince = 0;
+    }
     recording.seek(position, activeDrag);
     awaitingFrame = !activeDrag && !recording.hasFrame(position);
     resetCursor();
@@ -292,9 +315,9 @@ export function mountStage(container: HTMLElement): Stage {
       clearPendingStatus();
       setStage({ status: 'ready', note: null, totalSteps: target.horizon });
     }
-    if (recording.frameCount !== lastPublishedFrames || recording.ticks.length !== lastPublishedTicks) {
+    if (recording.frameCount !== lastPublishedFrames || recording.ticks !== lastPublishedTicks) {
       lastPublishedFrames = recording.frameCount;
-      lastPublishedTicks = recording.ticks.length;
+      lastPublishedTicks = recording.ticks;
       const progress: Progress = { frameCount: recording.frameCount, ticks: recording.ticks };
       for (const listener of progressListeners) listener(progress);
     }
@@ -521,14 +544,25 @@ export function mountStage(container: HTMLElement): Stage {
       }
       if (!source.hasFrame(position)) {
         awaitingFrame = true;
+        const step = Math.floor(position);
+        if (loadedSteps >= step) {
+          if (bufferingSince === 0) bufferingSince = now;
+          else if (now - bufferingSince >= 350 && now - lastNudgeAt >= 500) {
+            lastNudgeAt = now;
+            source.nudge(position);
+          }
+        } else {
+          bufferingSince = 0;
+        }
         if (debouncedStatus !== 'buffering' && pendingStatus !== 'buffering') publish();
         updateGlass();
         composer.render();
-        frame.requestedStep = Math.floor(position);
+        frame.requestedStep = step;
         frame.loadedSteps = loadedSteps;
         for (const listener of frameListeners) listener(frame);
         return;
       }
+      bufferingSince = 0;
       if (debouncedStatus !== null || pendingStatus !== null) publish();
       awaitingFrame = false;
       seconds = position / controlHz;
@@ -555,6 +589,12 @@ export function mountStage(container: HTMLElement): Stage {
       lastIndex = index;
       hasPrevious = true;
     } else {
+      bufferingSince = 0;
+      const anchor = Math.floor(Math.floor(position) / 256);
+      if (now - lastDragMoveAt >= 150 && dragDecodedAnchor !== anchor && !source.hasFrame(position)) {
+        dragDecodedAnchor = anchor;
+        source.seek(position, false);
+      }
       const preview = source.scrubFrame(position);
       if (preview === null) {
         updateGlass();
@@ -650,7 +690,7 @@ export function mountStage(container: HTMLElement): Stage {
         }
       };
       lastPublishedFrames = -1;
-      lastPublishedTicks = -1;
+      lastPublishedTicks = null;
       seekPosition(position, false);
       publish();
     },
@@ -683,6 +723,11 @@ export function mountStage(container: HTMLElement): Stage {
       cancelAnimationFrame(raf);
       observer.disconnect();
       window.removeEventListener('resize', markGlassDirty);
+      window.removeEventListener('pointerup', releaseDrag, true);
+      window.removeEventListener('pointercancel', releaseDrag, true);
+      window.removeEventListener('mouseup', releaseDrag, true);
+      window.removeEventListener('blur', releaseDrag);
+      window.removeEventListener('pointermove', checkDragButtons, true);
       recording?.drop();
       for (const entry of sceneCache.values()) {
         entry.module.dispose();
