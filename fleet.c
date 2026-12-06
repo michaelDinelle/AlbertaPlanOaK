@@ -828,12 +828,12 @@ static void cmdRadar(void) {
         {"Apr 26, 2026", "Codex \xc2\xb7 GPT-5.5", "#14b8a6", "FC-STOMP walking \xc2\xb7 Metal", 3772.0, -0.016827817468461393, {-0.14511590822025663, 0.07095927792765863, 0.0012820707342198422, -0.17278170758510517, -0.028795412711621678, -0.03703035244512134, 0.05692834250797311, 0.10511150300544371}},
         {"Jul 5, 2026", "Claude Fable 5", "#a855f7", "Mark VIII \xc2\xb7 tanh-bounded actor", 470000.0, 0.043968358203975384, {-0.18746523110142577, 0.0319719228316203, -0.020098685647504333, 0.07095938078448118, 0.23219595797671133, -0.04036431187671938, 0.11255222278517994, 0.10597508297847892}},
         {"Sep 14, 2026", "Claude Opus 5", "#8b5cf6", "Metal presets \xc2\xb7 twin model", 917000.0, 0.35848988076069993, {0.358801382635306, 0.307356886130711, 0.48353723570462614, 0.7305006330294214, 0.47945441263292277, 0.1844772702947128, 0.18237894081803854, 0.17401383184615382}},
-        {"Sep 23, 2026", "Claude Opus 5.5", "#6366f1", "C engine \xc2\xb7 245-env debut", 4464909.0, 0.362, {0.438, 0.240, 0.473, 0.739, 0.470, 0.181, 0.186, 0.170}},
-        {"Sep 26, 2026", "Claude Opus 5.5", "#6366f1", "Q-cell arm overtakes PPO", 6324857.0, 0.525, {0.648, 0.492, 0.575, 0.882, 0.824, 0.296, 0.263, 0.382}},
-        {"Nov 19, 2026", "Gemini Neon", "#3b82f6", "Wave 1 \xc2\xb7 Dyna-PS + NEON SIMD engine", 7205505.0, 0.539, {0.646, 0.591, 0.570, 0.889, 0.849, 0.297, 0.267, 0.384}},
-        {"Nov 20, 2026", "Gemini Neon", "#3b82f6", "Wave 2 \xc2\xb7 L1 SIMD + 32K world model", 8636290.0, 0.546, {0.657, 0.618, 0.600, 0.886, 0.851, 0.298, 0.263, 0.382}},
-        {"Nov 20, 2026", "Gemini Neon", "#3b82f6", "Waves 3\xe2\x80\x93""5 \xc2\xb7 SwiGLU hidden units + decay", 9325948.0, 0.552, {0.673, 0.619, 0.607, 0.887, 0.849, 0.302, 0.272, 0.383}},
-        {"Nov 20, 2026", "Gemini Neon", "#3b82f6", "Waves 6\xe2\x80\x93""8 \xc2\xb7 Speed Core 6.1 + Euclid", 11725835.0, 0.555, {0.693, 0.619, 0.607, 0.887, 0.849, 0.302, 0.273, 0.383}}
+        {"Sep 23, 2026", "Claude Opus 5.5", "#6366f1", "C engine \xc2\xb7 245-env debut", 4464909.0, 0.361770, {0.437656, 0.239534, 0.473065, 0.739377, 0.470211, 0.180689, 0.185742, 0.170040}},
+        {"Sep 26, 2026", "Claude Opus 5.5", "#6366f1", "Q-cell arm overtakes PPO", 6324857.0, 0.525215, {0.648314, 0.492014, 0.574996, 0.881842, 0.824497, 0.295818, 0.262807, 0.381748}},
+        {"Nov 19, 2026", "Gemini Neon", "#3b82f6", "Wave 1 \xc2\xb7 Dyna-PS + NEON SIMD engine", 7205505.0, 0.539272, {0.646482, 0.591000, 0.570126, 0.888579, 0.849090, 0.297459, 0.267014, 0.384115}},
+        {"Nov 20, 2026", "Gemini Neon", "#3b82f6", "Wave 2 \xc2\xb7 L1 SIMD + 32K world model", 8636290.0, 0.546266, {0.657170, 0.617924, 0.600044, 0.886205, 0.851351, 0.298010, 0.263160, 0.381700}},
+        {"Nov 20, 2026", "Gemini Neon", "#3b82f6", "Waves 3\xe2\x80\x93""5 \xc2\xb7 SwiGLU hidden units + decay", 9325948.0, 0.552383, {0.672955, 0.619074, 0.607066, 0.887465, 0.848672, 0.302466, 0.272424, 0.383059}},
+        {"Nov 20, 2026", "Gemini Neon", "#3b82f6", "Waves 6\xe2\x80\x93""8 \xc2\xb7 Speed Core 6.1 + Euclid", 11725835.0, 0.555341, {0.692757, 0.619074, 0.607066, 0.887465, 0.848877, 0.302466, 0.273073, 0.383053}}
     };
     char *best = readLine(pf("%s/best", REPO)); Rec *oak = loadRec(pf("%s/%s", BENCH, best)); JV *lk = jFile(pf("%s/%s/baselines.json", BENCH, best)); RCache rc = {0};
     char *ea[] = { pf("%s/%s/oak", BENCH, best),"envs",NULL }, *eo = NULL; if (runProc(ea, REPO, &eo, 1, false)) die("envs"); JV *cj = jParse(eo); free(eo);
@@ -884,14 +884,31 @@ static void cmdRadar(void) {
     if (runProc(av, NULL, NULL, 0, false)) { unlink(tmpGif); for (size_t i = 0u; i < nf; i++) free(fn[i]); free(fn); free(av); free(tmpGif); free(gif); die("magick failed"); }
     for (size_t i = 0u; i < nf; i++) free(fn[i]); free(fn); free(av);
     if (rename(tmpGif, gif)) { unlink(tmpGif); free(tmpGif); free(gif); die("rename gif"); }
-    free(tmpGif); free(gif); rmRf(fd); free((void *)M[12].title);
+    free(tmpGif); free(gif); rmRf(fd);
     char rmP[PATH_MAX]; snprintf(rmP, sizeof rmP, "%s/README.md", REPO); char *rm = readAll(rmP, NULL);
-    const char *mk = "## Best recording\n", *hd = strstr(rm, mk); if (!hd) die("README");
+    const char *mk = "<details>\n<summary>For Agents</summary>\n", *hd = strstr(rm, mk); if (!hd) die("README");
     FILE *rf = fopen(rmP, "wb"); if (!rf) die("README");
     fwrite(rm, 1u, (size_t)(hd - rm) + strlen(mk), rf);
-    fputs("\n| Environment | Category | OaK | Oracle | Random | PPO | Score |\n|---|---|---:|---:|---:|---:|---:|\n", rf);
+    fprintf(rf, "\n### OaK evolution\n\nNormalized score `(agent - random) / (oracle - random)` across all %zu environments (32 seeds x 1M steps, final 100k terminal window; current best `%.7s`). Categories: ", ne, best);
+    for (int i = 0; i < 8; i++) fprintf(rf, "%s`%s` (n=%zu)", i ? ", " : "", CT[i], ac[i]);
+    fputs(".\n\n| Date | Model | Milestone | Steps/s | Overall | Control | Navigation | Memory | Decision | Prediction | World | Games | Puzzles |\n|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n", rf);
+    for (int i = 0; i < 13; i++) {
+        fprintf(rf, "| %s | %s | %s | %s | %.4f", M[i].date, M[i].era, M[i].title, fmtCommas(M[i].sps), M[i].overall);
+        for (int c = 0; c < 8; c++) fprintf(rf, " | %.4f", M[i].axes[c]);
+        fputs(" |\n", rf);
+    }
+    static const int BL_IDX[3] = { 2, 1, 3 };
+    static const char *const BL_NM[3] = { "PPO", "Oracle", "Random" };
+    for (int b = 0; b < 3; b++) {
+        int a = BL_IDX[b];
+        fprintf(rf, "| Baseline | %s | Reference policy | %s | %.4f", BL_NM[b], fmtCommas(sps[a]), ax[8][a]);
+        for (int c = 0; c < 8; c++) fprintf(rf, " | %.4f", ax[c][a]);
+        fputs(" |\n", rf);
+    }
+    fprintf(rf, "\n### Best recording (`%.7s`)\n\n| Environment | Category | OaK | Oracle | Random | PPO | Score |\n|---|---|---:|---:|---:|---:|---:|\n", best);
     for (size_t e = 0u; e < ne; e++) fprintf(rf, "| %s | %s | %s | %s | %s | %s | %s |\n", rs[e].env, rs[e].cat, fmtVal(rs[e].m[0]), fmtVal(rs[e].m[1]), fmtVal(rs[e].m[3]), fmtVal(rs[e].m[2]), fmtVal((rs[e].m[0] - rs[e].m[3]) / (rs[e].m[1] - rs[e].m[3])));
-    fclose(rf); free(rm); for (int g = 0; g < 9; g++) printf("%-11s n=%3zu  OaK %+.3f  Oracle %+.3f  PPO %+.3f  Random %+.3f\n", g < 8 ? CT[g] : "all", ac[g], ax[g][0], ax[g][1], ax[g][2], ax[g][3]);
+    fputs("\n</details>\n", rf);
+    fclose(rf); free(rm); free((void *)M[12].title); for (int g = 0; g < 9; g++) printf("%-11s n=%3zu  OaK %+.3f  Oracle %+.3f  PPO %+.3f  Random %+.3f\n", g < 8 ? CT[g] : "all", ac[g], ax[g][0], ax[g][1], ax[g][2], ax[g][3]);
     free(best); free(rs); freeRec(oak);
 }
 
