@@ -4,6 +4,7 @@ import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import type { FogRecipe, ScenePost } from './types';
 import { TOKENS } from './tokens';
 import { prepareInstances } from './instances';
+import { lightCompileTarget } from './light2d';
 export const MSAA_SAMPLES = 4;
 
 const BLOOM_THRESHOLD = 0.85;
@@ -18,10 +19,11 @@ function resolveFog(recipe: FogRecipe): THREE.Color {
 }
 
 export interface ComposerHandle {
+  setScene(scene: THREE.Scene, camera: THREE.Camera, post: ScenePost): void;
   setBloomPulse(t01: number): void;
   render(): void;
   setGlass(rects: readonly GlassRect[]): void;
-  compile(): Promise<void>;
+  compile(scene: THREE.Scene, camera: THREE.Camera, shouldAbort?: () => boolean): Promise<void>;
   dispose(): void;
 }
 
@@ -58,25 +60,135 @@ const rounded = (p: N<'vec2'>, rect: N<'vec4'>, inset: N<'float'> | number, radi
   return length(max(q, 0)).add(min(max(q.x, q.y), 0)).sub(r);
 };
 
-export function buildComposer(
+const hookedScenes = new WeakSet<THREE.Scene>();
+
+interface CompileWorkItem {
+  object: THREE.Object3D;
+  material: THREE.Material;
+  scene: THREE.Scene;
+  camera: THREE.Camera;
+  lightsNode: unknown;
+  group: unknown;
+  clippingContext: unknown;
+  passId: unknown;
+  renderContext: unknown;
+}
+
+async function collectRenderPass(
   renderer: THREE.WebGPURenderer,
   scene: THREE.Scene,
   camera: THREE.Camera,
-  post: ScenePost,
-): ComposerHandle {
+  renderTarget: THREE.RenderTarget,
+  out: CompileWorkItem[],
+): Promise<boolean> {
+  const r = renderer as unknown as Record<string, unknown>;
+  if (
+    typeof r._createObjectPipeline !== 'function' ||
+    !r._objects || !r._nodes || !r._geometries || !r._bindings || !r._pipelines
+  ) {
+    return false;
+  }
+  const origCreate = r._createObjectPipeline;
+  const prevTarget = renderer.getRenderTarget();
+  renderer.setRenderTarget(renderTarget);
+  r._createObjectPipeline = function (
+    this: Record<string, unknown>,
+    object: THREE.Object3D,
+    material: THREE.Material,
+    sc: THREE.Scene,
+    cam: THREE.Camera,
+    lightsNode: unknown,
+    group: unknown,
+    clippingContext: unknown,
+    passId: unknown,
+  ) {
+    out.push({ object, material, scene: sc, camera: cam, lightsNode, group, clippingContext, passId, renderContext: this._currentRenderContext });
+  };
+  try {
+    await renderer.compileAsync(scene, camera);
+    return true;
+  } finally {
+    r._createObjectPipeline = origCreate;
+    renderer.setRenderTarget(prevTarget);
+  }
+}
+
+async function compileItemsParallel(
+  renderer: THREE.WebGPURenderer,
+  items: CompileWorkItem[],
+  shouldAbort?: () => boolean,
+): Promise<void> {
+  const r = renderer as unknown as {
+    _objects: { get: (...args: unknown[]) => { drawRange: unknown; group: unknown } };
+    _nodes: {
+      getForRender: (ro: unknown, useAsync: boolean) => unknown;
+      updateBefore: (ro: unknown) => void;
+      updateForRender: (ro: unknown) => void;
+      updateAfter: (ro: unknown) => void;
+    };
+    _geometries: { updateForRender: (ro: unknown) => void };
+    _bindings: { updateForRender: (ro: unknown) => void };
+    _pipelines: { getForRender: (ro: unknown, promises: Promise<unknown>[]) => void };
+  };
+  const allPipelines: Promise<unknown>[] = [];
+  let sliceStart = performance.now();
+  for (let i = 0; i < items.length; i++) {
+    if (shouldAbort?.()) break;
+    const item = items[i]!;
+    const ro = r._objects.get(
+      item.object,
+      item.material,
+      item.scene,
+      item.camera,
+      item.lightsNode,
+      item.renderContext,
+      item.clippingContext,
+      item.passId,
+    );
+    ro.drawRange = (item.object as THREE.Mesh).geometry?.drawRange;
+    ro.group = item.group;
+    r._nodes.getForRender(ro, false);
+    r._nodes.updateBefore(ro);
+    r._geometries.updateForRender(ro);
+    r._nodes.updateForRender(ro);
+    r._bindings.updateForRender(ro);
+    r._pipelines.getForRender(ro, allPipelines);
+    r._nodes.updateAfter(ro);
+    if (i + 1 < items.length && performance.now() - sliceStart >= 6) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      sliceStart = performance.now();
+    }
+  }
+  if (allPipelines.length > 0) {
+    await Promise.all(allPipelines);
+  }
+}
+
+function attachInstancesHook(scene: THREE.Scene): void {
+  if (hookedScenes.has(scene)) return;
+  hookedScenes.add(scene);
+  const beforeRender = scene.onBeforeRender;
+  scene.onBeforeRender = (...args) => {
+    beforeRender.apply(scene, args);
+    prepareInstances(scene, args[2], args[3] as unknown as THREE.RenderTarget | null);
+  };
+}
+
+export function createComposer(renderer: THREE.WebGPURenderer): ComposerHandle {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = TOKENS.exposure;
 
-  const scenePass = pass(scene, camera, { samples: MSAA_SAMPLES });
-  const beforeRender = scene.onBeforeRender;
-  scene.onBeforeRender = (...args) => { beforeRender.apply(scene, args); prepareInstances(scene, args[2], args[3] as unknown as THREE.RenderTarget | null); };
+  const dummyScene = new THREE.Scene();
+  const dummyCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+  const scenePass = pass(dummyScene, dummyCamera, { samples: MSAA_SAMPLES });
   const color = scenePass.getTextureNode('output');
-  const glow = bloom(color, post.bloom * BLOOM_SCALE, 0.6, BLOOM_THRESHOLD);
+  let baseBloom = 0.25;
+  const glow = bloom(color, baseBloom * BLOOM_SCALE, 0.6, BLOOM_THRESHOLD);
   glow.setResolutionScale(BLOOM_RESOLUTION_SCALE);
 
-  const tint = uniform(resolveFog(post.fog));
+  const tint = uniform(new THREE.Color(0x05070c));
   const graded = Fn(() => {
-    const col = max(color.rgb.add(glow.rgb), 0).toVar();
+    const col = min(max(color.rgb, 0), 32).add(min(max(glow.rgb, 0), 16)).toVar();
     col.addAssign(vec3(0.004).mul(smoothstep(0, 0.35, col).oneMinus()));
     col.assign(mix(col, col.mul(tint), 0.14));
     col.mulAssign(smoothstep(0.34, 0.86, distance(uv(), vec2(0.5))).mul(0.34).oneMinus());
@@ -120,10 +232,20 @@ export function buildComposer(
 
   const pipeline = new THREE.RenderPipeline(renderer, glass);
   pipeline.outputColorTransform = false;
+  scenePass.renderTarget.texture.type = renderer.getOutputBufferType();
+  pipeline.render();
 
   return {
+    setScene(scene: THREE.Scene, camera: THREE.Camera, post: ScenePost) {
+      attachInstancesHook(scene);
+      scenePass.scene = scene;
+      scenePass.camera = camera;
+      baseBloom = post.bloom;
+      glow.strength.value = pulsedBloomStrength(baseBloom, 0) * BLOOM_SCALE;
+      tint.value.copy(resolveFog(post.fog));
+    },
     setBloomPulse(t01: number) {
-      glow.strength.value = pulsedBloomStrength(post.bloom, t01) * BLOOM_SCALE;
+      glow.strength.value = pulsedBloomStrength(baseBloom, t01) * BLOOM_SCALE;
     },
     render() {
       pipeline.render();
@@ -136,14 +258,35 @@ export function buildComposer(
         radii.array[i] = r.radius;
       }
     },
-    async compile() {
-      const target = renderer.getRenderTarget();
-      renderer.setRenderTarget(scenePass.renderTarget);
-      await renderer.compileAsync(scene, camera);
-      renderer.setRenderTarget(target);
+    async compile(scene: THREE.Scene, camera: THREE.Camera, shouldAbort?: () => boolean) {
+      attachInstancesHook(scene);
+      scene.updateMatrixWorld(true);
+      camera.updateMatrixWorld();
+      prepareInstances(scene, camera, scenePass.renderTarget);
+      const items: CompileWorkItem[] = [];
+      const collected = await collectRenderPass(renderer, scene, camera, scenePass.renderTarget, items);
+      if (!collected) {
+        const target = renderer.getRenderTarget();
+        renderer.setRenderTarget(scenePass.renderTarget);
+        await renderer.compileAsync(scene, camera);
+        renderer.setRenderTarget(target);
+        return;
+      }
+      const lt = lightCompileTarget(renderer, scene, camera);
+      if (lt && !shouldAbort?.()) {
+        const savedBg = scene.background;
+        scene.background = null;
+        try {
+          await collectRenderPass(renderer, scene, lt.eye, lt.field, items);
+        } finally {
+          scene.background = savedBg;
+        }
+      }
+      await compileItemsParallel(renderer, items, shouldAbort);
     },
     dispose() {
-      scene.onBeforeRender = beforeRender;
+      scenePass.scene = dummyScene;
+      scenePass.camera = dummyCamera;
       pipeline.dispose();
       glow.dispose();
       scenePass.dispose();

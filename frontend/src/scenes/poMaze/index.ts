@@ -129,12 +129,13 @@ class FogboundForestScene extends StageScene<WorldHandle> {
     world.setTime(0);
     world.setFogLift(0);
     this.wisp!.dim(0.5);
+    if (this.rig && this.view) world.setView(this.view.update(this.rig, 0), this.camera);
   }
 
   private bloom(frame: FrameUpdate, at: number | undefined, pool: CelebrationPool, time: number): void {
     if (at === undefined) return;
     const born = at / frame.controlHz, age = time - born;
-    if (!(age <= REVEAL_SECONDS) || frame.frameAt(at - 1).step !== at - 1) return;
+    if (!(age >= 0 && age <= REVEAL_SECONDS) || frame.frameAt(at - 1).step !== at - 1) return;
     const before = frame.poseAt(at - 1);
     cellToWorldVec(before[MAZE_GX]!, before[MAZE_GY]!, this.grid, this.bloomPos);
     this.revealAt = born;
@@ -142,7 +143,7 @@ class FogboundForestScene extends StageScene<WorldHandle> {
     pool.burst(this.bloomPos, this.bloomColor, BURST_SCALE, born);
     this.bloomPos.y = 0;
     pool.update(0, time);
-    const fresh = Math.max(0, 1 - age / PULSE_SECONDS);
+    const fresh = Math.min(1, Math.max(0, 1 - age / PULSE_SECONDS));
     pool.pulse.fire(PULSE_STRENGTH * fresh);
     this.flower!.flare(0.9 * fresh);
   }
@@ -169,6 +170,7 @@ class FogboundForestScene extends StageScene<WorldHandle> {
     }
     if (frame.scrubbed) {
       pool.clear();
+      flower.reset();
       this.revealAt = -Infinity;
     }
     if (frame.scrubbed || bloomed) this.bloom(frame, bloomedAt, pool, time);

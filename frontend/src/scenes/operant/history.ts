@@ -60,9 +60,10 @@ export class History {
     out.pellets = 0;
     if (k < 0) return out;
     const size = stream.blockFrames, block = Math.floor(k / size);
+    let contiguous = true;
     for (let b = this.pressesBefore.length - 1; b < block; b++) {
       const events = stream.blocks[b];
-      if (!events) throw new Error(`Operant events for steps from ${b * size} were not derived before step ${k} was shown`);
+      if (!events) { contiguous = false; break; }
       let presses = 0, pellets = 0;
       for (let e = 0; e < events.kinds.length; e++) {
         const kind = events.kinds[e];
@@ -73,9 +74,11 @@ export class History {
       this.pelletsBefore.push(this.pelletsBefore[b]! + pellets);
     }
     const events = stream.blocks[block];
-    if (!events) throw new Error(`Operant events for step ${k} were not derived before it was shown`);
-    out.presses = this.pressesBefore[block]!;
-    out.pellets = this.pelletsBefore[block]!;
+    if (!events) return out;
+    if (contiguous && block < this.pressesBefore.length) {
+      out.presses = this.pressesBefore[block]!;
+      out.pellets = this.pelletsBefore[block]!;
+    }
     for (let e = 0; e < events.steps.length && events.steps[e]! <= k; e++) {
       const kind = events.kinds[e];
       if (kind === GOAL) { out.presses++; out.pellets++; }

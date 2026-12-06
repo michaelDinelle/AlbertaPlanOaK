@@ -99,7 +99,12 @@ export function buildMoonflower(skin: ForestSkin) {
       pool.scale.setScalar(breath * (0.9 + 0.5 * flareAmount));
     },
     flare(strength: number) {
-      flareAmount = Math.max(flareAmount, strength);
+      flareAmount = Math.min(1, Math.max(flareAmount, Math.max(0, strength)));
+    },
+    reset() {
+      flareAmount = 0;
+      open = 0;
+      body.visible = false;
     },
     update(dt: number, time: number) {
       if (flareAmount > 0) flareAmount = Math.max(0, flareAmount - dt / 0.7);

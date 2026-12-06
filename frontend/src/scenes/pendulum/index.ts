@@ -104,6 +104,7 @@ class LanternBellScene extends StageScene<WorldHandle> {
     this.applyState(Math.PI, 0, 0, 0, 0);
     world.setTime(0);
     this.lantern?.setTime(0);
+    if (this.rig && this.view) world.setView(this.view.update(this.rig, 0), this.camera);
   }
 
   private applyState(theta: number, thetaDot: number, torque: number, time: number, chill: number): void {

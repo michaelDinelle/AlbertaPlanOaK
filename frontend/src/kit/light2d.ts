@@ -26,16 +26,34 @@ const target = (width: number, height: number, filter: THREE.MagnificationTextur
 
 const intervalStart = (cascade: number) => PROBE * (4 ** cascade - 1) / 3;
 
-export function makeLight2D(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, ambient: THREE.Color): Light2D {
+interface SharedLight2D {
+  lit(albedo: N<'vec3'>): N<'vec3'>;
+  resize(size: SceneSize): void;
+  syncIfActive(scene: THREE.Scene, ambient: THREE.Color, enabled: boolean, active: boolean): void;
+  render(scene: THREE.Scene, camera: THREE.Camera, ambient: THREE.Color, enabled: boolean, active: boolean): void;
+  compileTarget(camera: THREE.Camera): { eye: THREE.OrthographicCamera; field: THREE.RenderTarget };
+  dispose(): void;
+}
+
+const sharedLights = new WeakMap<THREE.WebGPURenderer, SharedLight2D>();
+
+function getSharedLight2D(renderer: THREE.WebGPURenderer): SharedLight2D {
+  const existing = sharedLights.get(renderer);
+  if (existing) return existing;
+
   const eye = new THREE.OrthographicCamera();
+  const compileEye = new THREE.OrthographicCamera();
   const quad = new THREE.QuadMesh();
-  let width = 1, height = 1, cascades = 1, enabled = true;
+  const savedClear = new THREE.Color();
+  let width = 1, height = 1, cascades = 1;
+  let lastW = 0, lastH = 0, lastDpr = 0;
+  let activeScene: THREE.Scene | null = null;
   let field = target(1, 1, THREE.NearestFilter), seedRead = target(1, 1, THREE.NearestFilter), seedWrite = target(1, 1, THREE.NearestFilter);
   let upper = target(1, 1, THREE.NearestFilter), lower = target(1, 1, THREE.NearestFilter), fluence = target(1, 1, THREE.LinearFilter);
 
   const size = uniform(new THREE.Vector2(1, 1)), span = uniform(new THREE.Vector2(1, 1));
-  const stride = uniform(1), block = uniform(PROBE), start = uniform(0), reach = uniform(PROBE), top = uniform(1), shading = uniform(1);
-  const glow = uniform(ambient.clone());
+  const stride = uniform(1), block = uniform(PROBE), start = uniform(0), reach = uniform(PROBE), top = uniform(1), shading = uniform(1), radianceScale = uniform(1);
+  const glow = uniform(new THREE.Color(0x000000));
   const fieldTexture = texture(field.texture), seedTexture = texture(seedRead.texture), cascadeTexture = texture(upper.texture), irradiance = texture(fluence.texture);
 
   const inside = (p: N<'vec2'>) => p.x.greaterThanEqual(0).and(p.y.greaterThanEqual(0)).and(p.x.lessThan(size.x)).and(p.y.lessThan(size.y));
@@ -117,25 +135,18 @@ export function makeLight2D(renderer: THREE.WebGPURenderer, scene: THREE.Scene, 
     quad.render(renderer);
   };
 
-  const proxy = (geometry: THREE.BufferGeometry, color: N<'vec3'>) => {
-    const material = new THREE.MeshBasicNodeMaterial({ fog: false });
-    material.colorNode = color;
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.layers.set(LIGHT_LAYER);
-    return mesh;
-  };
-
-  return {
-    lit: (albedo) => albedo.mul(mix(vec3(1), irradiance.sample(screenUV).rgb.add(glow), shading)),
-    emitter: (geometry, tint) => proxy(geometry, tint),
-    occluder: (geometry) => proxy(geometry, vec3(0)),
-    setEnabled(on) {
-      enabled = on;
-      shading.value = on ? 1 : 0;
-    },
+  const shared: SharedLight2D = {
+    lit: (albedo) => albedo.mul(mix(vec3(1), irradiance.sample(screenUV).rgb.mul(radianceScale).add(glow), shading)),
     resize({ width: w, height: h, dpr }) {
-      width = Math.max(1, Math.round(w * dpr * LIGHT_SCALE));
-      height = Math.max(1, Math.round(h * dpr * LIGHT_SCALE));
+      if (w === lastW && h === lastH && dpr === lastDpr) return;
+      lastW = w;
+      lastH = h;
+      lastDpr = dpr;
+      const nextW = Math.max(1, Math.round(w * dpr * LIGHT_SCALE));
+      const nextH = Math.max(1, Math.round(h * dpr * LIGHT_SCALE));
+      if (nextW === width && nextH === height && width > 1) return;
+      width = nextW;
+      height = nextH;
       cascades = Math.max(1, Math.ceil(Math.log(3 * Math.hypot(width, height) / PROBE + 1) / Math.log(4)));
       const tile = PROBE * 2 ** (cascades - 1), paddedWidth = Math.ceil(width / tile) * tile, paddedHeight = Math.ceil(height / tile) * tile;
       for (const item of [field, seedRead, seedWrite, upper, lower, fluence]) item.dispose();
@@ -150,9 +161,23 @@ export function makeLight2D(renderer: THREE.WebGPURenderer, scene: THREE.Scene, 
       size.value.set(width, height);
       span.value.set(paddedWidth, paddedHeight);
     },
-    render() {
-      if (!enabled) return;
-      const previous = renderer.getRenderTarget(), clear = renderer.getClearColor(new THREE.Color()), alpha = renderer.getClearAlpha(), background = scene.background;
+    syncIfActive(scene, ambient, enabled, active) {
+      if (activeScene !== scene) return;
+      glow.value.copy(ambient);
+      shading.value = enabled ? 1 : 0;
+      radianceScale.value = enabled && active ? 1 : 0;
+    },
+    render(scene, camera, ambient, enabled, active) {
+      activeScene = scene;
+      glow.value.copy(ambient);
+      shading.value = enabled ? 1 : 0;
+      if (!enabled || !active) {
+        radianceScale.value = 0;
+        return;
+      }
+      radianceScale.value = 1;
+      const previous = renderer.getRenderTarget();
+      const clear = renderer.getClearColor(savedClear), alpha = renderer.getClearAlpha(), background = scene.background;
       eye.copy(camera as THREE.OrthographicCamera);
       eye.layers.set(LIGHT_LAYER);
       scene.background = null;
@@ -184,8 +209,83 @@ export function makeLight2D(renderer: THREE.WebGPURenderer, scene: THREE.Scene, 
       renderer.setClearColor(clear, alpha);
       renderer.setRenderTarget(previous);
     },
+    compileTarget(camera) {
+      compileEye.copy(camera as THREE.OrthographicCamera);
+      compileEye.layers.set(LIGHT_LAYER);
+      compileEye.updateMatrixWorld();
+      return { eye: compileEye, field };
+    },
     dispose() {
       for (const item of [field, seedRead, seedWrite, upper, lower, fluence, seed, jump, cascade, resolve]) item.dispose();
+      sharedLights.delete(renderer);
     },
+  };
+  sharedLights.set(renderer, shared);
+  return shared;
+}
+
+export function lightCompileTarget(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera): { eye: THREE.OrthographicCamera; field: THREE.RenderTarget } | null {
+  if (!(camera instanceof THREE.OrthographicCamera)) return null;
+  const shared = sharedLights.get(renderer);
+  if (!shared) return null;
+  let hasAny = false;
+  scene.traverse((obj) => {
+    if (!hasAny && obj.layers.isEnabled(LIGHT_LAYER)) hasAny = true;
+  });
+  return hasAny ? shared.compileTarget(camera) : null;
+}
+
+export function disposeLight2D(renderer: THREE.WebGPURenderer): void {
+  sharedLights.get(renderer)?.dispose();
+}
+
+export function makeLight2D(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, ambient: THREE.Color): Light2D {
+  const shared = getSharedLight2D(renderer);
+  const ambientColor = ambient.clone();
+  let enabled = true;
+  let emitterCount = 0;
+  let scannedChildren = -1;
+  let hasLayerObjects = false;
+
+  const hasLightSources = (): boolean => {
+    if (emitterCount > 0) return true;
+    const count = scene.children.length;
+    if (count !== scannedChildren) {
+      scannedChildren = count;
+      hasLayerObjects = false;
+      scene.traverse((obj) => {
+        if (!hasLayerObjects && obj.layers.isEnabled(LIGHT_LAYER) && !obj.userData.lightOccluder) hasLayerObjects = true;
+      });
+    }
+    return hasLayerObjects;
+  };
+
+  const proxy = (geometry: THREE.BufferGeometry, color: N<'vec3'>, occluder = false) => {
+    const material = new THREE.MeshBasicNodeMaterial({ fog: false });
+    material.colorNode = color;
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.layers.set(LIGHT_LAYER);
+    if (occluder) mesh.userData.lightOccluder = true;
+    return mesh;
+  };
+
+  return {
+    lit: (albedo) => shared.lit(albedo),
+    emitter: (geometry, tint) => {
+      emitterCount++;
+      return proxy(geometry, tint, false);
+    },
+    occluder: (geometry) => proxy(geometry, vec3(0), true),
+    setEnabled(on) {
+      enabled = on;
+      shared.syncIfActive(scene, ambientColor, enabled, hasLightSources());
+    },
+    resize(size) {
+      shared.resize(size);
+    },
+    render() {
+      shared.render(scene, camera, ambientColor, enabled, hasLightSources());
+    },
+    dispose() {},
   };
 }

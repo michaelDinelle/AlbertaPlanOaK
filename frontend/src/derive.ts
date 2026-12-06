@@ -1,37 +1,64 @@
 import { HEALTH_ALIVE, type Meta, type Recording } from './data/layout';
 
+const metaEnvs = new WeakMap<Meta, string[]>();
+const metaLanes = new WeakMap<Meta, Map<string, { lanes: number[]; seeds: number[] }>>();
+const EMPTY_LANES = { lanes: [] as number[], seeds: [] as number[] };
+
 export function runEnvs(meta: Meta): string[] {
-  const out: string[] = [];
-  for (const entry of meta.envSchedule) if (!out.includes(entry.envId)) out.push(entry.envId);
+  let out = metaEnvs.get(meta);
+  if (out !== undefined) return out;
+  const seen = new Set<string>();
+  out = [];
+  for (const entry of meta.envSchedule) {
+    if (!seen.has(entry.envId)) {
+      seen.add(entry.envId);
+      out.push(entry.envId);
+    }
+  }
+  metaEnvs.set(meta, out);
   return out;
 }
 
 export function envLanes(meta: Meta, envId: string): { lanes: number[]; seeds: number[] } {
-  const laneOfSeed = new Map(meta.seeds.map((seed, lane) => [seed, lane]));
-  const lanes: number[] = [];
-  const seeds: number[] = [];
-  for (const entry of meta.envSchedule) {
-    if (entry.envId !== envId) continue;
-    for (let seed = entry.seedStart; seed <= entry.seedEnd; seed++) {
-      const lane = laneOfSeed.get(seed);
-      if (lane !== undefined) {
-        lanes.push(lane);
-        seeds.push(seed);
+  let byEnv = metaLanes.get(meta);
+  if (byEnv === undefined) {
+    const laneOfSeed = new Map<number, number>();
+    for (let lane = 0; lane < meta.seeds.length; lane++) laneOfSeed.set(meta.seeds[lane]!, lane);
+    byEnv = new Map();
+    for (const entry of meta.envSchedule) {
+      let bucket = byEnv.get(entry.envId);
+      if (bucket === undefined) {
+        bucket = { lanes: [], seeds: [] };
+        byEnv.set(entry.envId, bucket);
+      }
+      for (let seed = entry.seedStart; seed <= entry.seedEnd; seed++) {
+        const lane = laneOfSeed.get(seed);
+        if (lane !== undefined) {
+          bucket.lanes.push(lane);
+          bucket.seeds.push(seed);
+        }
       }
     }
+    metaLanes.set(meta, byEnv);
   }
-  return { lanes, seeds };
+  return byEnv.get(envId) ?? EMPTY_LANES;
 }
 
-const at = (rec: Recording, row: number, lane: number): number => rec.rewardSum[row * rec.lanes + lane] ?? NaN;
+const at = (slice: Float32Array, width: number, row: number, col: number): number => slice[row * width + col] ?? NaN;
 
-const derived = new WeakMap<Recording, Map<string, unknown>>();
+const derived = new WeakMap<Uint32Array, Map<string, { slice: Float32Array | undefined; value: unknown }>>();
 
 export function cached<T>(rec: Recording, key: string, make: () => T): T {
-  let byKey = derived.get(rec);
-  if (byKey === undefined) derived.set(rec, (byKey = new Map()));
-  if (!byKey.has(key)) byKey.set(key, make());
-  return byKey.get(key) as T;
+  let byKey = derived.get(rec.ends);
+  if (byKey === undefined) derived.set(rec.ends, (byKey = new Map()));
+  const slash = key.indexOf('/');
+  const envId = slash >= 0 ? key.slice(slash + 1) : '';
+  const slice = envId ? rec.envSeries[envId] : undefined;
+  const hit = byKey.get(key);
+  if (hit !== undefined && hit.slice === slice) return hit.value as T;
+  const value = make();
+  byKey.set(key, { slice, value });
+  return value;
 }
 
 export function percentileSorted(sorted: readonly number[], q: number): number {
@@ -56,12 +83,33 @@ export interface Rates {
   p90: (number | null)[];
 }
 
-function binned(rec: Recording, lanes: readonly number[], value: (row: number, lane: number) => number): Rates {
+export const rateWindow = (steps: number): number => Math.max(Math.floor(steps / 5), 1);
+
+export function windowedRates(rec: Recording, envId: string, lanes: readonly number[], win: number): Rates {
+  const slice = rec.envSeries[envId];
+  if (!slice) return { x: [], perLane: lanes.map(() => []), iqm: [], p10: [], p90: [] };
+  const allLanes = envLanes(rec.meta, envId).lanes;
+  const cols = lanes.map(l => allLanes.indexOf(l));
+  const width = allLanes.length;
+  const windows = Math.min(rec.windows, Math.floor(slice.length / Math.max(1, width)));
+  const priorRow = new Int32Array(windows);
+  const spans = new Float64Array(windows);
+  let j = 0;
+  for (let i = 0; i < windows; i++) {
+    const endI = rec.ends[i] ?? 0;
+    while (j < windows && (rec.ends[j] ?? 0) <= endI - win) j++;
+    priorRow[i] = j - 1;
+    spans[i] = endI - (j < 1 ? 0 : rec.ends[j - 1] ?? 0);
+  }
   const out: Rates = { x: [], perLane: lanes.map(() => []), iqm: [], p10: [], p90: [] };
-  for (let r = 0; r < rec.windows; r++) {
+  for (let r = 0; r < windows; r++) {
     const finite: number[] = [];
-    lanes.forEach((lane, i) => {
-      const v = value(r, lane);
+    const jj = priorRow[r] ?? -1;
+    const span = spans[r] ?? 0;
+    cols.forEach((col, i) => {
+      const si = col >= 0 ? at(slice, width, r, col) : NaN;
+      const sj = col >= 0 && jj >= 0 ? at(slice, width, jj, col) : 0;
+      const v = span > 0 ? (si - sj) / span : NaN;
       out.perLane[i]!.push(Number.isFinite(v) ? v : null);
       if (Number.isFinite(v)) finite.push(v);
     });
@@ -74,34 +122,9 @@ function binned(rec: Recording, lanes: readonly number[], value: (row: number, l
   return out;
 }
 
-export const rateWindow = (steps: number): number => Math.max(Math.floor(steps / 5), 1);
-
-export function windowedRates(rec: Recording, lanes: readonly number[], win: number): Rates {
-  const priorRow = new Int32Array(rec.windows);
-  const spans = new Float64Array(rec.windows);
-  let j = 0;
-  for (let i = 0; i < rec.windows; i++) {
-    const endI = rec.ends[i] ?? 0;
-    while (j < rec.windows && (rec.ends[j] ?? 0) <= endI - win) j++;
-    priorRow[i] = j - 1;
-    spans[i] = endI - (j < 1 ? 0 : rec.ends[j - 1] ?? 0);
-  }
-  return binned(rec, lanes, (row, lane) => {
-    const jj = priorRow[row] ?? -1;
-    const span = spans[row] ?? 0;
-    const si = at(rec, row, lane);
-    const sj = jj < 0 ? 0 : at(rec, jj, lane);
-    return span > 0 ? (si - sj) / span : NaN;
-  });
-}
-
 export function deliveredRate(rec: Recording, lane: number): number | null {
-  for (let r = rec.windows - 1; r >= 0; r--) {
-    const v = at(rec, r, lane);
-    const step = rec.ends[r] ?? 0;
-    if (Number.isFinite(v)) return step > 0 ? v / step : null;
-  }
-  return null;
+  const v = rec.finalRate[lane];
+  return v !== undefined && Number.isFinite(v) ? v : null;
 }
 
 export function deathStep(rec: Recording, lane: number): number | null {
@@ -109,7 +132,11 @@ export function deathStep(rec: Recording, lane: number): number | null {
   return step === undefined || step === HEALTH_ALIVE ? null : step;
 }
 
-export function survival(rec: Recording, lanes: readonly number[]): { x: number[]; surviving: number[]; positive: number[] } {
+export function survival(rec: Recording, envId: string, lanes: readonly number[]): { x: number[]; surviving: number[]; positive: number[] } {
+  const slice = rec.envSeries[envId];
+  const allLanes = envLanes(rec.meta, envId).lanes;
+  const cols = lanes.map((lane) => allLanes.indexOf(lane));
+  const width = allLanes.length;
   const deaths = lanes.map((lane) => deathStep(rec, lane) ?? Infinity);
   const out = { x: [] as number[], surviving: [] as number[], positive: [] as number[] };
   const n = Math.max(1, lanes.length);
@@ -117,7 +144,7 @@ export function survival(rec: Recording, lanes: readonly number[]): { x: number[
     const step = rec.ends[r] ?? 0;
     out.x.push(step);
     out.surviving.push(deaths.filter((d) => d > step).length / n);
-    out.positive.push(lanes.filter((lane) => at(rec, r, lane) > 0).length / n);
+    out.positive.push(slice ? cols.filter((col) => col >= 0 && at(slice, width, r, col) > 0).length / n : 0);
   }
   return out;
 }

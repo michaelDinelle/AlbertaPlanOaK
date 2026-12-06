@@ -47,11 +47,21 @@ export interface FbmOptions {
   gain?: number;
 }
 
+const FBM_CACHE_MAX = 32;
+const fbmCache = new Map<string, Float32Array>();
+
 export function fbmField(seed: number, opts: FbmOptions = {}): { size: number; data: Float32Array } {
   const size = clampSize(opts.size ?? 256);
   const frequency = Math.max(1, Math.floor(opts.frequency ?? 4));
   const octaves = Math.max(1, Math.min(8, Math.floor(opts.octaves ?? 4)));
   const gain = opts.gain ?? 0.5;
+  const cacheKey = `${seed}:${size}:${frequency}:${octaves}:${gain}`;
+  const hit = fbmCache.get(cacheKey);
+  if (hit) {
+    fbmCache.delete(cacheKey);
+    fbmCache.set(cacheKey, hit);
+    return { size, data: hit };
+  }
 
   const data = new Float32Array(size * size);
   let norm = 0;
@@ -64,20 +74,64 @@ export function fbmField(seed: number, opts: FbmOptions = {}): { size: number; d
   }
   const invNorm = norm > 0 ? 1 / norm : 1;
 
-  for (let py = 0; py < size; py++) {
-    for (let px = 0; px < size; px++) {
-      let amp = 1;
-      let freq = frequency;
-      let sum = 0;
-      for (let o = 0; o < octaves; o++) {
-        const n = valueNoise2((px / size) * freq, (py / size) * freq, freq, seed + o * 7919);
-        sum += amp * n;
-        amp *= gain;
-        freq *= 2;
-      }
-      data[py * size + px] = clamp01(sum * invNorm);
+  const x0Arr = new Int32Array(size);
+  const x1Arr = new Int32Array(size);
+  const fxArr = new Float64Array(size);
+  const y0Arr = new Int32Array(size);
+  const y1Arr = new Int32Array(size);
+  const fyArr = new Float64Array(size);
+  const accum = new Float64Array(size * size);
+
+  let amp = 1;
+  let freq = frequency;
+  for (let o = 0; o < octaves; o++) {
+    const octSeed = seed + o * 7919;
+    const lattice = new Float64Array(freq * freq);
+    for (let gy = 0; gy < freq; gy++) {
+      const row = gy * freq;
+      for (let gx = 0; gx < freq; gx++) lattice[row + gx] = hash2f(gx, gy, octSeed);
     }
+    for (let p = 0; p < size; p++) {
+      const coord = (p / size) * freq;
+      const i = Math.floor(coord);
+      const t = smootherstep(coord - i);
+      const i0 = wrapIndex(i, freq);
+      const i1 = wrapIndex(i + 1, freq);
+      x0Arr[p] = i0;
+      x1Arr[p] = i1;
+      fxArr[p] = t;
+      y0Arr[p] = i0 * freq;
+      y1Arr[p] = i1 * freq;
+      fyArr[p] = t;
+    }
+    for (let py = 0; py < size; py++) {
+      const row0 = y0Arr[py]!;
+      const row1 = y1Arr[py]!;
+      const fy = fyArr[py]!;
+      const outRow = py * size;
+      for (let px = 0; px < size; px++) {
+        const x0 = x0Arr[px]!;
+        const x1 = x1Arr[px]!;
+        const fx = fxArr[px]!;
+        const n00 = lattice[row0 + x0]!;
+        const n10 = lattice[row0 + x1]!;
+        const n01 = lattice[row1 + x0]!;
+        const n11 = lattice[row1 + x1]!;
+        const n = lerp(lerp(n00, n10, fx), lerp(n01, n11, fx), fy);
+        accum[outRow + px] = accum[outRow + px]! + amp * n;
+      }
+    }
+    amp *= gain;
+    freq *= 2;
   }
+
+  for (let i = 0; i < data.length; i++) data[i] = clamp01(accum[i]! * invNorm);
+
+  if (fbmCache.size >= FBM_CACHE_MAX) {
+    const oldest = fbmCache.keys().next().value;
+    if (oldest !== undefined) fbmCache.delete(oldest);
+  }
+  fbmCache.set(cacheKey, data);
   return { size, data };
 }
 

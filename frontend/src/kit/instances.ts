@@ -18,25 +18,55 @@ type Batch = { box: THREE.Box3; mesh: THREE.InstancedMesh; selected: Chunk[]; qu
 type View = { camera: THREE.Camera; shadow: boolean; matrix: THREE.Matrix4; revision: number; height: number; batches: Batch[][] };
 const sources = new WeakMap<THREE.Object3D, SpatialInstances>();
 const detailCache = new WeakMap<THREE.BufferGeometry, Detail[]>();
+const simplifiedIndexCache = new Map<string, Array<{ indices: Uint32Array; error: number }>>();
+const sceneIndex = new WeakMap<THREE.Scene, { version: number; children: number; instances: SpatialInstances[]; shadowCameras: Set<THREE.Camera> }>();
+let spatialVersion = 0;
 const matrix = new THREE.Matrix4(), localView = new THREE.Matrix4(), frustum = new THREE.Frustum();
+
+function geometrySignature(source: THREE.BufferGeometry): string | null {
+  const pos = source.getAttribute('position');
+  if (!pos || !source.name) return null;
+  const arr = pos.array as Float32Array;
+  const n = arr.length;
+  if (n < 9) return null;
+  const mid = ((n / 6) | 0) * 3;
+  return `${source.name}:${pos.count}:${source.index?.count ?? 0}:${arr[0]!.toFixed(3)},${arr[1]!.toFixed(3)},${arr[mid]!.toFixed(3)},${arr[n - 1]!.toFixed(3)}`;
+}
 
 function details(source: THREE.BufferGeometry): Detail[] {
   let levels = detailCache.get(source);
   if (levels) return levels;
   levels = [{ geometry: source, error: 0 }]; detailCache.set(source, levels);
   if ((source.index?.count ?? source.getAttribute('position').count) < 96) return levels;
+  const sig = geometrySignature(source);
   const welded = mergeVertices(source), position = welded.getAttribute('position');
-  const indices = Uint32Array.from(welded.index!.array), attributes = Object.entries(welded.attributes).filter(([name]) => name !== 'position');
-  const stride = attributes.reduce((sum, [, value]) => sum + value.itemSize, 0), weights = attributes.flatMap(([name, value]) => Array(value.itemSize).fill(name === 'normal' ? 0.15 : name === 'uv' ? 0.1 : 1));
-  const values = new Float32Array(position.count * stride);
-  for (let i = 0; i < position.count; i++) { let at = i * stride; for (const [, value] of attributes) for (let j = 0; j < value.itemSize; j++) values[at++] = value.getComponent(i, j); }
-  for (let count = Math.floor(indices.length / 12) * 3; count >= 12; count = Math.floor(count / 12) * 3) {
-    const [reduced, error] = MeshoptSimplifier.simplifyWithAttributes(indices, position.array as Float32Array, 3, values, stride, weights, null, count, 1e6, ['ErrorAbsolute', 'Prune', 'Permissive']);
-    if (reduced.length >= (levels.at(-1)!.geometry.index?.count ?? indices.length) * 0.8 || reduced.length < 3) break;
-    const geometry = new THREE.BufferGeometry();
-    for (const [name, attribute] of Object.entries(welded.attributes)) geometry.setAttribute(name, attribute);
-    geometry.setIndex(new THREE.BufferAttribute(reduced, 1)); geometry.boundingBox = source.boundingBox; geometry.boundingSphere = source.boundingSphere;
-    levels.push({ geometry, error: Math.max(error, levels.at(-1)!.error * 1.8, 1e-5) });
+  const cachedReduced = sig ? simplifiedIndexCache.get(sig) : undefined;
+  if (cachedReduced) {
+    for (const entry of cachedReduced) {
+      const geometry = new THREE.BufferGeometry();
+      for (const [name, attribute] of Object.entries(welded.attributes)) geometry.setAttribute(name, attribute);
+      geometry.setIndex(new THREE.BufferAttribute(entry.indices, 1));
+      geometry.boundingBox = source.boundingBox;
+      geometry.boundingSphere = source.boundingSphere;
+      levels.push({ geometry, error: entry.error });
+    }
+  } else {
+    const indices = Uint32Array.from(welded.index!.array), attributes = Object.entries(welded.attributes).filter(([name]) => name !== 'position');
+    const stride = attributes.reduce((sum, [, value]) => sum + value.itemSize, 0), weights = attributes.flatMap(([name, value]) => Array(value.itemSize).fill(name === 'normal' ? 0.15 : name === 'uv' ? 0.1 : 1));
+    const values = new Float32Array(position.count * stride);
+    for (let i = 0; i < position.count; i++) { let at = i * stride; for (const [, value] of attributes) for (let j = 0; j < value.itemSize; j++) values[at++] = value.getComponent(i, j); }
+    const saved: Array<{ indices: Uint32Array; error: number }> = [];
+    for (let count = Math.floor(indices.length / 12) * 3; count >= 12; count = Math.floor(count / 12) * 3) {
+      const [reduced, error] = MeshoptSimplifier.simplifyWithAttributes(indices, position.array as Float32Array, 3, values, stride, weights, null, count, 1e6, ['ErrorAbsolute', 'Prune', 'Permissive']);
+      if (reduced.length >= (levels.at(-1)!.geometry.index?.count ?? indices.length) * 0.8 || reduced.length < 3) break;
+      const err = Math.max(error, levels.at(-1)!.error * 1.8, 1e-5);
+      const geometry = new THREE.BufferGeometry();
+      for (const [name, attribute] of Object.entries(welded.attributes)) geometry.setAttribute(name, attribute);
+      geometry.setIndex(new THREE.BufferAttribute(reduced, 1)); geometry.boundingBox = source.boundingBox; geometry.boundingSphere = source.boundingSphere;
+      levels.push({ geometry, error: err });
+      saved.push({ indices: reduced, error: err });
+    }
+    if (sig && simplifiedIndexCache.size < 128) simplifiedIndexCache.set(sig, saved);
   }
   source.addEventListener('dispose', () => { for (const level of levels!.slice(1)) level.geometry.dispose(); welded.dispose(); detailCache.delete(source); });
   return levels;
@@ -56,16 +86,19 @@ export class SpatialInstances {
   private readonly levels: Detail[][] = [];
   private readonly retired: Batch[] = [];
   private readonly bounds = new THREE.Box3();
+  private totalCount = 0;
   revision = 0;
   removed = 0;
 
   constructor(readonly models: InstanceModel[]) {
     sources.set(this.group, this);
+    spatialVersion++;
     for (const model of models) {
       model.geometry.computeBoundingBox(); model.geometry.computeBoundingSphere();
       this.bounds.union(model.geometry.boundingBox!.clone().expandByScalar(model.padding ?? 0));
       if (model.material.transparent && !model.material.depthWrite && model.material.blending === THREE.AdditiveBlending) model.material.forceSinglePass = true;
     }
+    this.levels.push(...models.map(model => details(model.geometry)));
   }
 
   private createBatch(model: InstanceModel, level: Detail, next: Detail | undefined, view: View, capacity: number): Batch {
@@ -120,7 +153,8 @@ export class SpatialInstances {
         const minMetric = pixels * chunk.minScale / (perspective ? Math.max(0.001, distance + radius) : 1), maxMetric = pixels * chunk.maxScale / (perspective ? Math.max(0.001, distance - radius) : 1);
         for (let l = 0; l < levels.length; l++) {
           if (levels[l]!.error * minMetric >= 1.05 || (levels[l+1]?.error ?? Infinity) * maxMetric <= 0.65) continue;
-          const batch = batches[l] ??= this.createBatch(model, levels[l]!, levels[l+1], view!, 64);
+          const initialCap = 2 ** Math.ceil(Math.log2(Math.max(512, this.totalCount)));
+          const batch = batches[l] ??= this.createBatch(model, levels[l]!, levels[l+1], view!, initialCap);
           batch.box.union(chunk.box); batch.queued.push(chunk);
         }
       }
@@ -185,17 +219,38 @@ export class SpatialInstances {
       chunk.minScale = Math.min(chunk.minScale, scale); chunk.maxScale = Math.max(chunk.maxScale, scale);
     }
     chunk.box.getCenter(chunk.center); chunk.box.getSize(chunk.extent).multiplyScalar(0.5);
+    this.totalCount += matrices.length / 16 - (previous ? previous.matrices.length / 16 : 0);
     this.chunks.set(key, chunk); this.revision++; if (previous) this.removed = this.revision;
   }
 
-  delete(key: number | string): void { if (this.chunks.delete(key)) this.removed = ++this.revision; }
+  delete(key: number | string): void {
+    const prev = this.chunks.get(key);
+    if (prev && this.chunks.delete(key)) {
+      this.totalCount = Math.max(0, this.totalCount - prev.matrices.length / 16);
+      this.removed = ++this.revision;
+    }
+  }
   private dropBatch(batch: Batch): void { batch.mesh.removeFromParent(); (batch.mesh.material as THREE.Material).dispose(); batch.mesh.dispose(); }
-  dispose(): void { for (const batch of this.retired.splice(0)) this.dropBatch(batch); for (const view of this.views.values()) for (const batch of view.batches.flat()) if (batch) this.dropBatch(batch); this.views.clear(); this.chunks.clear(); this.batches.clear(); sources.delete(this.group); this.group.removeFromParent(); }
+  dispose(): void { for (const batch of this.retired.splice(0)) this.dropBatch(batch); for (const view of this.views.values()) for (const batch of view.batches.flat()) if (batch) this.dropBatch(batch); this.views.clear(); this.chunks.clear(); this.batches.clear(); this.totalCount = 0; sources.delete(this.group); spatialVersion++; this.group.removeFromParent(); }
 }
 
 export function prepareInstances(scene: THREE.Scene, camera: THREE.Camera, target: THREE.RenderTarget | null): void {
-  const active: SpatialInstances[] = [];
-  let shadow = false;
-  scene.traverseVisible(object => { const source = sources.get(object); if (source) active.push(source); if ((object instanceof THREE.DirectionalLight || object instanceof THREE.SpotLight) && object.shadow.camera === camera) shadow = true; });
-  for (const source of active) source.prepare(camera, target!.height, shadow);
+  if (!target) return;
+  let cached = sceneIndex.get(scene);
+  if (!cached || cached.version !== spatialVersion || cached.children !== scene.children.length) {
+    const instances: SpatialInstances[] = [];
+    const shadowCameras = new Set<THREE.Camera>();
+    scene.traverse(object => {
+      const source = sources.get(object);
+      if (source) instances.push(source);
+      if (object instanceof THREE.DirectionalLight || object instanceof THREE.SpotLight) shadowCameras.add(object.shadow.camera);
+    });
+    cached = { version: spatialVersion, children: scene.children.length, instances, shadowCameras };
+    sceneIndex.set(scene, cached);
+  }
+  if (cached.instances.length === 0) return;
+  const shadow = cached.shadowCameras.has(camera);
+  for (const source of cached.instances) {
+    if (source.group.visible) source.prepare(camera, target.height, shadow);
+  }
 }

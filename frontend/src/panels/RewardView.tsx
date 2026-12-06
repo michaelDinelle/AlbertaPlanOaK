@@ -2,7 +2,7 @@ import { memo, useCallback, useMemo, type PointerEvent, type RefObject } from 'r
 import type { Recording } from '../data/layout';
 import { cached, deathStep, deliveredRate, envLanes, rateWindow, windowedRates } from '../derive';
 import { formatCount, formatRate, formatSigned, formatStep } from '../format';
-import { selectSeed, store } from '../store';
+import { selectSeed, seriesRevision, store } from '../store';
 import type { Stage } from '../theater/stage';
 import { Key, POLICY_NAMES, POLICY_TOKENS } from './charts';
 import { Plot } from './Plot';
@@ -10,13 +10,15 @@ import type { PlotSpec } from './plotter';
 
 const SPARK_H = 16;
 
-function scrubHandlers(seek: (step: number) => void, xMax: number, inset = { left: 0, right: 0 }, onStart?: () => void) {
+function scrubHandlers(seek: (step: number, dragging?: boolean) => void, xMax: number, inset = { left: 0, right: 0 }, onStart?: () => void) {
   const at = (event: PointerEvent<HTMLElement>): void => {
     if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
     const rect = event.currentTarget.getBoundingClientRect();
     const width = Math.max(1, rect.width - inset.left - inset.right);
-    seek(Math.round(Math.max(0, Math.min(1, (event.clientX - rect.left - inset.left) / width)) * xMax));
-    if (event.type === 'pointerup') event.currentTarget.releasePointerCapture(event.pointerId);
+    const step = Math.round(Math.max(0, Math.min(1, (event.clientX - rect.left - inset.left) / width)) * xMax);
+    const ended = event.type === 'pointerup' || event.type === 'pointercancel';
+    seek(step, !ended);
+    if (ended) event.currentTarget.releasePointerCapture(event.pointerId);
   };
   return {
     onPointerDown(event: PointerEvent<HTMLElement>) {
@@ -27,6 +29,7 @@ function scrubHandlers(seek: (step: number) => void, xMax: number, inset = { lef
     },
     onPointerMove: at,
     onPointerUp: at,
+    onPointerCancel: at,
   };
 }
 
@@ -63,7 +66,7 @@ function sparkPath(values: readonly (number | null)[], xs: readonly number[]): {
   return { line: points.join(' '), fill: `${points.join(' ')} 100,${baseY.toFixed(2)} 0,${baseY.toFixed(2)}`, zeroY: zero ? y0 : null };
 }
 
-const Spark = memo(function Spark({ path, stroke, xMax, seed, seek }: { path: ReturnType<typeof sparkPath>; stroke: string; xMax: number; seed: number; seek: (step: number) => void }) {
+const Spark = memo(function Spark({ path, stroke, xMax, seed, seek }: { path: ReturnType<typeof sparkPath>; stroke: string; xMax: number; seed: number; seek: (step: number, dragging?: boolean) => void }) {
   return (
     <span className="block min-w-0 flex-1 cursor-ew-resize touch-none select-none" title="Drag to seek" {...scrubHandlers(seek, xMax, undefined, () => selectSeed(seed))} onClick={(event) => event.stopPropagation()}>
       <svg viewBox={`0 0 100 ${SPARK_H}`} preserveAspectRatio="none" className="block w-full" style={{ height: SPARK_H }} aria-hidden="true">
@@ -89,16 +92,21 @@ export interface Comparison {
 const seriesFor = (rec: Recording, envId: string) =>
   cached(rec, `reward/${envId}`, () => {
     const lanes = envLanes(rec.meta, envId);
-    const rates = windowedRates(rec, lanes.lanes, rateWindow(rec.meta.steps));
+    const rates = windowedRates(rec, envId, lanes.lanes, rateWindow(rec.meta.steps));
     const rows = lanes.seeds
       .map((s, i) => ({ seed: s, rate: deliveredRate(rec, lanes.lanes[i]!), death: deathStep(rec, lanes.lanes[i]!), spark: sparkPath(rates.perLane[i] ?? [], rates.x) }))
       .sort((a, b) => (b.rate ?? -Infinity) - (a.rate ?? -Infinity) || a.seed - b.seed);
     return { lanes, rates, rows };
   });
 
-export function RewardView({ stage, runId, envId, seed, compare }: { stage: RefObject<Stage | null>; runId: string; envId: string; seed: number; compare: Comparison[] }) {
+export const RewardView = memo(function RewardView({ stage, runId, envId, seed, compare, onHoverSeed }: { stage: RefObject<Stage | null>; runId: string; envId: string; seed: number; compare: Comparison[]; onHoverSeed?: (seed: number) => void }) {
   const picked = store.use((s) => s.seed);
-  const recordings = store.use((s) => s.recordings);
+  const seriesSig = store.use(() => {
+    let sig = `${seriesRevision(runId, envId)}`;
+    for (const c of compare) sig += `,${seriesRevision(c.runId, envId)}`;
+    return sig;
+  });
+  const recordings = store.get().recordings;
   const active = recordings[runId]!;
   const policy = active.meta.policy;
   const tone = POLICY_TOKENS[policy];
@@ -106,20 +114,23 @@ export function RewardView({ stage, runId, envId, seed, compare }: { stage: RefO
   const win = rateWindow(active.meta.steps);
   const { lanes, rates, rows } = seriesFor(active, envId);
   const primary = `${POLICY_NAMES[policy]} average`;
-  const spec = useMemo<PlotSpec>(() => ({
-    xMax: horizon,
-    yFormat: formatRate,
-    band: { x: rates.x, lo: rates.p10, hi: rates.p90, tone },
-    lines: [
-      ...compare.map((c) => {
-        const other = seriesFor(recordings[c.runId]!, envId).rates;
-        return { x: other.x, y: other.iqm, tone: c.tone, width: 1.2, label: `${c.label} average` };
-      }),
-      { x: rates.x, y: rates.iqm, tone, width: 1.6, label: primary },
-      { x: rates.x, y: rates.perLane[lanes.seeds.indexOf(seed)] ?? [], tone: 'var(--color-seed)', width: 1.2, label: 'selected seed' },
-    ],
-  }), [horizon, rates, tone, compare, recordings, envId, primary, lanes, seed]);
-  const seek = useCallback((step: number): void => stage.current?.seekStep(step), [stage]);
+  const spec = useMemo<PlotSpec>(() => {
+    const recs = store.get().recordings;
+    return {
+      xMax: horizon,
+      yFormat: formatRate,
+      band: { x: rates.x, lo: rates.p10, hi: rates.p90, tone },
+      lines: [
+        ...compare.map((c) => {
+          const other = seriesFor(recs[c.runId]!, envId).rates;
+          return { x: other.x, y: other.iqm, tone: c.tone, width: 1.2, label: `${c.label} average` };
+        }),
+        { x: rates.x, y: rates.iqm, tone, width: 1.6, label: primary },
+        { x: rates.x, y: rates.perLane[lanes.seeds.indexOf(seed)] ?? [], tone: 'var(--color-seed)', width: 1.2, label: 'selected seed' },
+      ],
+    };
+  }, [horizon, rates, tone, compare, seriesSig, envId, primary, lanes, seed]);
+  const seek = useCallback((step: number, dragging = false): void => stage.current?.seekStep(step, dragging), [stage]);
   const last = rates.x[rates.x.length - 1] ?? 0;
 
   return (
@@ -142,6 +153,7 @@ export function RewardView({ stage, runId, envId, seed, compare }: { stage: RefO
             key={rank}
             type="button"
             title={picked === row.seed ? `Release seed ${row.seed}` : `Put seed ${row.seed} on the stage`}
+            onPointerEnter={onHoverSeed ? () => onHoverSeed(row.seed) : undefined}
             onClick={() => selectSeed(picked === row.seed ? null : row.seed)}
             className={`flex h-7 w-full items-center gap-2 rounded-md px-2 text-left ${row.seed === seed ? 'bg-seed/10 ring-1 ring-inset ring-seed/40' : 'hover:bg-white/5'}`}
           >
@@ -157,4 +169,4 @@ export function RewardView({ stage, runId, envId, seed, compare }: { stage: RefO
       </div>
     </div>
   );
-}
+});

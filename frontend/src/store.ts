@@ -75,6 +75,25 @@ export const selectSeed = (seed: number | null): void => patch({ seed });
 export const selectPolicy = (policy: Policy): void => patch({ policy });
 export const SPEEDS = [1, 4, 16, 64, 256, 1024];
 export const cycleSpeed = (): void => patch({ speed: SPEEDS[(SPEEDS.indexOf(value.speed) + 1) % SPEEDS.length] ?? 1 });
-export const setStage = (stage: Partial<StageMeta>): void => patch({ stage: { ...value.stage, ...stage } });
+export const setStage = (stage: Partial<StageMeta>): void => {
+  const prev = value.stage;
+  const status = stage.status ?? prev.status;
+  const note = stage.note !== undefined ? stage.note : prev.note;
+  const totalSteps = stage.totalSteps ?? prev.totalSteps;
+  if (status === prev.status && note === prev.note && totalSteps === prev.totalSteps) return;
+  patch({ stage: { status, note, totalSteps } });
+};
 export const fail = (error: unknown): void => patch({ error: error instanceof Error ? error.message : String(error) });
-export const addRecording = (recording: Recording): void => patch({ recordings: { ...value.recordings, [recording.id]: recording } });
+const seriesRevs = new Map<string, number>();
+export const seriesRevision = (runId: string, envId: string): number => seriesRevs.get(`${runId}:${envId}`) ?? 0;
+export const addRecording = (recording: Recording): void => {
+  seriesRevs.set(recording.id, (seriesRevs.get(recording.id) ?? 0) + 1);
+  patch({ recordings: { ...value.recordings, [recording.id]: recording } });
+};
+export const setEnvSeries = (runId: string, envId: string, series: Float32Array): void => {
+  const rec = value.recordings[runId];
+  if (!rec) return;
+  const key = `${runId}:${envId}`;
+  seriesRevs.set(key, (seriesRevs.get(key) ?? 0) + 1);
+  patch({ recordings: { ...value.recordings, [runId]: { ...rec, envSeries: { ...rec.envSeries, [envId]: series } } } });
+};

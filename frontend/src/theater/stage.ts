@@ -1,18 +1,21 @@
 import * as THREE from 'three/webgpu';
 import { MeshoptSimplifier } from 'meshoptimizer/simplifier';
 import { celebrationPulse } from '@kit/celebrate';
-import { buildComposer, GLASS_RECTS, type ComposerHandle, type GlassRect } from '@kit/post';
+import { disposeLight2D } from '@kit/light2d';
+import { createComposer, GLASS_RECTS, type ComposerHandle, type GlassRect } from '@kit/post';
 import type { Tick } from './recording';
 import { TOKENS } from '@kit/tokens';
 import type { FrameState, FrameUpdate, LegendSpec, SceneContext, SceneModule, SceneSize } from '@kit/types';
-import { EMPTY_EVENT_STREAM, type SimEvent } from '@sim/types';
+import { EMPTY_EVENT_STREAM, type EnvGeometry, type SimEvent } from '@sim/types';
 import type { EnvDescriptor } from '../data/envs';
+import type { Policy } from '../data/layout';
 import { sceneOf } from '../scenes/table';
-import { EMPTY_STAGE, patch, setStage } from '../store';
-import { openTape, type Tape } from './tape';
+import { EMPTY_STAGE, patch, setStage, store } from '../store';
+import { openTape, requestInitGeometry, type Tape } from './tape';
 
 export interface Target {
   runId: string;
+  policy: Policy;
   environment: EnvDescriptor;
   lane: number;
   seed: number;
@@ -24,6 +27,7 @@ export interface Frame {
   step: number;
   simTime: number;
   requestedStep: number;
+  loadedSteps: number;
 }
 
 export interface Stage {
@@ -31,11 +35,12 @@ export interface Stage {
   play(): void;
   pause(): void;
   setSpeed(speed: number): void;
-  seekStep(step: number): void;
+  seekStep(step: number, dragging?: boolean): void;
   stepBy(delta: number): void;
   setDebug(on: boolean): void;
   legend(): LegendSpec | null;
   resetCamera(): void;
+  prewarmScene(environment: EnvDescriptor, seed: number, horizon: number): void;
   destroy(): void;
 }
 
@@ -46,7 +51,48 @@ export const progressListeners = new Set<(progress: Progress) => void>();
 
 const MAX_CATCHUP_FRAMES = 12;
 const MAX_PIXEL_RATIO = 1.5;
-const GLASS_EVERY_FRAMES = 10;
+const SCENE_CACHE_MAX = 48;
+const LOADING_DEBOUNCE_MS = 80;
+
+function fnvMix(h: number, v: number): number {
+  return Math.imul((h ^ (v | 0)) >>> 0, 16777619) >>> 0;
+}
+
+function geometryHash(g: EnvGeometry): string {
+  if (!g.grid && !g.classic) return '0';
+  let h = 2166136261;
+  if (g.grid) {
+    const gr = g.grid;
+    h = fnvMix(fnvMix(h, gr.w), gr.h);
+    for (let i = 0; i < gr.walls.length; i++) h = fnvMix(h, gr.walls[i]!);
+    if (gr.goal) h = fnvMix(fnvMix(h, gr.goal.x), gr.goal.y);
+    if (gr.doors) { h = fnvMix(h, gr.doors.length); for (const c of gr.doors) h = fnvMix(fnvMix(h, c.x), c.y); }
+    if (gr.keys) { h = fnvMix(h, gr.keys.length); for (const c of gr.keys) h = fnvMix(fnvMix(h, c.x), c.y); }
+    if (gr.hallways) { h = fnvMix(h, gr.hallways.length); for (const c of gr.hallways) h = fnvMix(fnvMix(h, c.x), c.y); }
+    if (gr.actionMask) { h = fnvMix(h, gr.actionMask.length); for (let i = 0; i < gr.actionMask.length; i++) h = fnvMix(h, gr.actionMask[i]!); }
+    if (gr.carvedPath) { h = fnvMix(h, gr.carvedPath.length); for (const c of gr.carvedPath) h = fnvMix(fnvMix(h, c.x), c.y); }
+  }
+  if (g.classic) {
+    const keys = Object.keys(g.classic.anchors).sort();
+    for (const k of keys) {
+      for (let i = 0; i < k.length; i++) h = fnvMix(h, k.charCodeAt(i));
+      const p = g.classic.anchors[k]!;
+      h = fnvMix(fnvMix(fnvMix(h, Math.round(p[0] * 1000)), Math.round(p[1] * 1000)), Math.round(p[2] * 1000));
+    }
+  }
+  return h.toString(16);
+}
+
+function sampleFrame(decoder: Tape['decoder'], controlHz: number, frame: ReturnType<Tape['frameAt']>, a: Float32Array, out: FrameState): void {
+  decoder.decode(frame, a);
+  out.pose.set(a);
+  out.observations = frame.observations;
+  out.reward = frame.reward;
+  out.reset = frame.reset;
+  out.done = frame.done !== 0;
+  out.step = frame.step;
+  out.simTime = frame.step / controlHz;
+}
 
 const frameState = (slots = 0): FrameState => ({ pose: new Float32Array(slots), observations: new Float32Array(0), reward: 0, reset: false, done: false, step: 0, simTime: 0 });
 
@@ -84,6 +130,13 @@ function glassRects(dpr: number): GlassRect[] {
   return out;
 }
 
+interface CachedScene {
+  module: SceneModule;
+  w: number;
+  h: number;
+  dpr: number;
+}
+
 export function mountStage(container: HTMLElement): Stage {
   const canvas = document.createElement('canvas');
   canvas.className = 'theater-canvas';
@@ -92,12 +145,11 @@ export function mountStage(container: HTMLElement): Stage {
   renderer.setClearColor(0x05070c, 1);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
-  const ready = renderer.init().then(() => { if (!('isWebGPUBackend' in renderer.backend)) throw new Error('WebGPU is unavailable in this browser'); });
 
   let target: Target | null = null;
   let recording: Tape | null = null;
   let scene: SceneModule | null = null;
-  let post: ComposerHandle | null = null;
+  let composer: ComposerHandle | null = null;
   let generation = 0;
   let destroyed = false;
   let playing = true;
@@ -106,96 +158,318 @@ export function mountStage(container: HTMLElement): Stage {
   let seconds = 0;
   let position = 0;
   let sceneKey: string | null = null;
+  let sceneMatchesTarget = false;
   let buildingKey: string | null = null;
   let sizeDirty = true;
+  let glassDirty = true;
+  let dragging = false;
   let lastWall = 0;
   let lastIndex = -1;
   let hasPrevious = false;
   let awaitingFrame = true;
   let broken: string | null = null;
+  let appliedW = 0, appliedH = 0, appliedDpr = 0;
+  let pendingStateTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingStatus: 'loading' | 'buffering' | null = null;
+  let debouncedStatus: 'loading' | 'buffering' | null = null;
   let state = frameState();
   let previous = frameState();
   let scratchA = new Float32Array(0), scratchB = new Float32Array(0), scratchPose = new Float32Array(0);
-  let glassCountdown = 0;
+  const sceneCache = new Map<string, CachedScene>();
+  const seedDependentEnvs = new Set<string>();
+  const inFlightScenes = new Map<string, Promise<{ key: string; entry: CachedScene } | null>>();
+  const prewarmQueue: Array<{ environment: EnvDescriptor; seed: number; horizon: number }> = [];
+  let activeBuildCount = 0;
+  let promotedKey: string | null = null;
+  let prewarmRunning = false;
+  let prewarmTimer: ReturnType<typeof setTimeout> | null = null;
   const events: SimEvent[] = [];
   const update: FrameUpdate = { state, prev: null, events, eventLog: EMPTY_EVENT_STREAM, dtReal: 0, scrubbed: true, position: 0, controlHz: 1, frameAt: () => { throw new Error('No replay frame selected'); }, poseAt: () => { throw new Error('No replay frame selected'); } };
-  const frame: Frame = { step: -1, simTime: 0, requestedStep: 0 };
+  const frame: Frame = { step: -1, simTime: 0, requestedStep: 0, loadedSteps: 0 };
 
   const sizeOf = (): SceneSize => ({
     width: Math.max(1, container.clientWidth),
     height: Math.max(1, container.clientHeight),
     dpr: Math.min(MAX_PIXEL_RATIO, window.devicePixelRatio || 1),
   });
+  const ensureRendererSize = (size: SceneSize): void => {
+    if (size.width !== appliedW || size.height !== appliedH || size.dpr !== appliedDpr) {
+      appliedW = size.width;
+      appliedH = size.height;
+      appliedDpr = size.dpr;
+      renderer.setPixelRatio(size.dpr);
+      renderer.setSize(size.width, size.height, false);
+    }
+  };
+  const ready = renderer.init().then(() => {
+    if (!('isWebGPUBackend' in renderer.backend)) throw new Error('WebGPU is unavailable in this browser');
+    if (destroyed) return;
+    ensureRendererSize(sizeOf());
+    composer = createComposer(renderer);
+  });
   const applySize = (): void => {
     const size = sizeOf();
-    renderer.setPixelRatio(size.dpr);
-    renderer.setSize(size.width, size.height, false);
-    scene?.resize(size);
+    ensureRendererSize(size);
+    if (scene && sceneKey) {
+      const entry = sceneCache.get(sceneKey);
+      if (!entry || entry.w !== size.width || entry.h !== size.height || entry.dpr !== size.dpr) {
+        scene.resize(size);
+        if (entry) { entry.w = size.width; entry.h = size.height; entry.dpr = size.dpr; }
+      }
+    } else {
+      scene?.resize(size);
+    }
   };
-  const observer = new ResizeObserver(() => { sizeDirty = true; });
+  let lastPublishedFrames = -1;
+  let lastPublishedTicks = -1;
+  let lastGlassSig = '';
+  const markGlassDirty = (): void => { glassDirty = true; };
+  const observer = new ResizeObserver(() => { sizeDirty = true; glassDirty = true; });
   observer.observe(container);
+  window.addEventListener('resize', markGlassDirty);
 
   const resetCursor = (): void => {
     lastIndex = -1;
     hasPrevious = false;
     events.length = 0;
   };
-  const seekPosition = (next: number): void => {
+  const seekPosition = (next: number, activeDrag = false): void => {
     if (recording === null || target === null) return;
+    dragging = activeDrag;
     position = Math.min(target.horizon, Math.max(0, next));
-    recording.seek(position);
-    awaitingFrame = true;
+    recording.seek(position, activeDrag);
+    awaitingFrame = !activeDrag && !recording.hasFrame(position);
     resetCursor();
-    publish();
+    if (!activeDrag) publish();
+  };
+  const clearPendingStatus = (): void => {
+    if (pendingStateTimer !== null) {
+      clearTimeout(pendingStateTimer);
+      pendingStateTimer = null;
+    }
+    pendingStatus = null;
+    debouncedStatus = null;
+  };
+  const schedulePendingStatus = (kind: 'loading' | 'buffering'): void => {
+    if (debouncedStatus === kind || pendingStatus === kind) return;
+    if (pendingStateTimer !== null) {
+      clearTimeout(pendingStateTimer);
+      pendingStateTimer = null;
+    }
+    pendingStatus = kind;
+    pendingStateTimer = setTimeout(() => {
+      pendingStateTimer = null;
+      pendingStatus = null;
+      debouncedStatus = kind;
+      publish();
+    }, LOADING_DEBOUNCE_MS);
   };
   const publish = (): void => {
     if (recording === null || target === null) return;
     const error = broken ?? recording.error?.message ?? null;
-    setStage({
-      status: error !== null ? 'error' : scene === null || recording.geometry === null ? 'loading' : recording.hasFrame(position) ? 'ready' : 'buffering',
-      note: error,
-      totalSteps: target.horizon,
-    });
-    const progress: Progress = { frameCount: recording.frameCount, ticks: recording.ticks };
-    for (const listener of progressListeners) listener(progress);
+    if (error !== null) {
+      clearPendingStatus();
+      setStage({ status: 'error', note: error, totalSteps: target.horizon });
+    } else if (scene === null) {
+      clearPendingStatus();
+      setStage({ status: 'loading', note: null, totalSteps: target.horizon });
+    } else if (!sceneMatchesTarget || recording.geometry === null) {
+      if (debouncedStatus === 'loading') {
+        setStage({ status: 'loading', note: null, totalSteps: target.horizon });
+      } else {
+        schedulePendingStatus('loading');
+      }
+    } else if (!dragging && !recording.hasFrame(position) && recording.scrubFrame(position) === null) {
+      if (debouncedStatus === 'buffering') {
+        setStage({ status: 'buffering', note: null, totalSteps: target.horizon });
+      } else {
+        schedulePendingStatus('buffering');
+      }
+    } else {
+      clearPendingStatus();
+      setStage({ status: 'ready', note: null, totalSteps: target.horizon });
+    }
+    if (recording.frameCount !== lastPublishedFrames || recording.ticks.length !== lastPublishedTicks) {
+      lastPublishedFrames = recording.frameCount;
+      lastPublishedTicks = recording.ticks.length;
+      const progress: Progress = { frameCount: recording.frameCount, ticks: recording.ticks };
+      for (const listener of progressListeners) listener(progress);
+    }
   };
   const failStage = (what: string, error: unknown): void => {
+    clearPendingStatus();
     broken = `${what}: ${error instanceof Error ? error.message : String(error)}`;
     setStage({ status: 'error', note: broken });
   };
 
-  const keyOf = (next: Target): string => `${next.runId}/${next.lane}`;
-  const buildScene = async (key: string, source: Tape): Promise<void> => {
-    if (source.geometry === null || buildingKey === key || sceneKey === key) return;
-    const gen = ++generation, environment = source.environment, spec = sceneOf(environment);
-    buildingKey = key;
-    scene?.dispose(); post?.dispose(); scene = null; post = null; sceneKey = null;
+  const cacheKeyFor = (envId: string, seed: number, geometry: EnvGeometry): string =>
+    seedDependentEnvs.has(envId) ? `${envId}:s:${seed}` : `${envId}:g:${geometryHash(geometry)}`;
+
+  const touchCache = (key: string, entry: CachedScene): void => {
+    if (sceneCache.has(key)) sceneCache.delete(key);
+    sceneCache.set(key, entry);
+    while (sceneCache.size > SCENE_CACHE_MAX) {
+      let victim: string | undefined;
+      for (const k of sceneCache.keys()) {
+        if (k !== key && k !== sceneKey) { victim = k; break; }
+      }
+      if (victim === undefined) break;
+      const evicted = sceneCache.get(victim)!;
+      sceneCache.delete(victim);
+      evicted.module.dispose();
+    }
+  };
+
+  const activateCached = (key: string, hit: CachedScene): void => {
+    touchCache(key, hit);
+    scene = hit.module;
+    composer?.setScene(hit.module.scene, hit.module.camera, hit.module.post);
+    sceneKey = key;
+    sceneMatchesTarget = true;
+    buildingKey = null;
+    glassDirty = true;
+    scene.setDebug(debug);
+    applySize();
+    resetCursor();
+    awaitingFrame = true;
+    publish();
+  };
+
+  const compileModuleIntoCache = async (
+    environment: EnvDescriptor,
+    seed: number,
+    geometry: EnvGeometry,
+    isCancelled: () => boolean,
+  ): Promise<{ key: string; entry: CachedScene } | null> => {
+    const spec = sceneOf(environment);
     let module: SceneModule | null = null;
     try {
       const [loaded] = await Promise.all([spec.load(), MeshoptSimplifier.ready, ready]);
-      if (destroyed || gen !== generation) return;
+      if (destroyed || isCancelled() || composer === null) return null;
       module = loaded.default();
-      const context: SceneContext = { renderer, canvas, size: sizeOf(), tokens: TOKENS, envId: environment.envId, environment, geometry: source.geometry, seed: source.seed, time: () => seconds };
+      const size = sizeOf();
+      let usedSeed = false;
+      const context: SceneContext = {
+        renderer,
+        canvas,
+        size,
+        tokens: TOKENS,
+        envId: environment.envId,
+        environment,
+        geometry,
+        get seed() { usedSeed = true; return seed; },
+        time: () => seconds,
+      };
       await module.init(context);
-      if (destroyed || gen !== generation || target === null || keyOf(target) !== key) { module.dispose(); return; }
-      const composer = buildComposer(renderer, module.scene, module.camera, module.post);
-      applySize();
-      await composer.compile();
-      if (destroyed || gen !== generation || target === null || keyOf(target) !== key) { composer.dispose(); module.dispose(); return; }
-      scene = module;
-      post = composer;
-      sceneKey = key; buildingKey = null;
-      module.setDebug(debug); applySize(); resetCursor(); publish();
+      if (destroyed || isCancelled()) { module.dispose(); return null; }
+      ensureRendererSize(size);
+      await composer.compile(module.scene, module.camera, () => destroyed || isCancelled());
+      if (destroyed || isCancelled()) { module.dispose(); return null; }
+      if (usedSeed) seedDependentEnvs.add(environment.envId);
+      const finalKey = cacheKeyFor(environment.envId, seed, geometry);
+      const entry: CachedScene = { module, w: size.width, h: size.height, dpr: size.dpr };
+      touchCache(finalKey, entry);
+      return { key: finalKey, entry };
     } catch (error) {
       module?.dispose();
-      if (gen === generation) { scene = null; post?.dispose(); post = null; sceneKey = null; buildingKey = null; failStage(`Could not build ${environment.envId}`, error); }
+      throw error;
+    }
+  };
+
+  const schedulePrewarmPump = (delayMs: number): void => {
+    if (destroyed || prewarmRunning || prewarmQueue.length === 0) return;
+    if (prewarmTimer !== null) clearTimeout(prewarmTimer);
+    prewarmTimer = setTimeout(() => {
+      prewarmTimer = null;
+      void drainPrewarm();
+    }, delayMs);
+  };
+
+  const drainPrewarm = async (): Promise<void> => {
+    if (prewarmRunning || destroyed) return;
+    if (activeBuildCount > 0 || !sceneMatchesTarget) {
+      schedulePrewarmPump(150);
+      return;
+    }
+    prewarmRunning = true;
+    try {
+      while (prewarmQueue.length > 0 && !destroyed) {
+        if (activeBuildCount > 0 || !sceneMatchesTarget) {
+          schedulePrewarmPump(150);
+          return;
+        }
+        const item = prewarmQueue.shift()!;
+        const geometry = await requestInitGeometry(item.environment, item.seed, item.horizon);
+        if (!geometry || destroyed) continue;
+        const key = cacheKeyFor(item.environment.envId, item.seed, geometry);
+        if (sceneCache.has(key) || inFlightScenes.has(key)) continue;
+        const isCancelled = () => activeBuildCount > 0 && promotedKey !== key;
+        const promise = compileModuleIntoCache(item.environment, item.seed, geometry, isCancelled)
+          .catch(() => null)
+          .finally(() => { if (inFlightScenes.get(key) === promise) inFlightScenes.delete(key); });
+        inFlightScenes.set(key, promise);
+        await promise;
+        if (!destroyed && prewarmQueue.length > 0) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 40));
+        }
+      }
+    } finally {
+      prewarmRunning = false;
+      if (!destroyed && prewarmQueue.length > 0) schedulePrewarmPump(120);
+    }
+  };
+
+  const buildScene = async (source: Tape): Promise<void> => {
+    if (source.geometry === null || recording !== source) return;
+    const key = cacheKeyFor(source.environment.envId, source.seed, source.geometry);
+    if (buildingKey === key || (sceneKey === key && sceneMatchesTarget)) return;
+    const hit = sceneCache.get(key);
+    if (hit) {
+      activateCached(key, hit);
+      return;
+    }
+    sceneMatchesTarget = false;
+    publish();
+    const gen = ++generation, environment = source.environment;
+    buildingKey = key;
+    activeBuildCount++;
+    try {
+      const existing = inFlightScenes.get(key);
+      if (existing) {
+        promotedKey = key;
+        const joined = await existing;
+        if (promotedKey === key) promotedKey = null;
+        if (destroyed || gen !== generation || recording !== source) return;
+        if (joined) {
+          activateCached(joined.key, joined.entry);
+          return;
+        }
+      }
+      const isCancelled = () => gen !== generation || recording !== source;
+      const promise = compileModuleIntoCache(environment, source.seed, source.geometry, isCancelled);
+      inFlightScenes.set(key, promise);
+      const built = await promise.finally(() => { if (inFlightScenes.get(key) === promise) inFlightScenes.delete(key); });
+      if (destroyed || gen !== generation || recording !== source || !built) return;
+      activateCached(built.key, built.entry);
+    } catch (error) {
+      if (gen === generation) {
+        scene = null;
+        sceneKey = null;
+        sceneMatchesTarget = false;
+        buildingKey = null;
+        failStage(`Could not build ${environment.envId}`, error);
+      }
+    } finally {
+      activeBuildCount = Math.max(0, activeBuildCount - 1);
+      if (promotedKey === key) promotedKey = null;
+      if (prewarmQueue.length > 0 && activeBuildCount === 0) schedulePrewarmPump(120);
     }
   };
 
   let raf = 0;
   const tick = (now: number): void => {
     raf = requestAnimationFrame(tick);
-    if (scene === null || post === null || recording === null || target === null) {
+    if (scene === null || composer === null || recording === null || target === null) {
       lastWall = 0;
       return;
     }
@@ -203,24 +477,44 @@ export function mountStage(container: HTMLElement): Stage {
       sizeDirty = false;
       applySize();
     }
+    const ui = store.get();
+    const glassSig = `${ui.panelOpen ? 1 : 0}:${ui.panel}:${ui.envId ?? ''}:${ui.error ?? ''}:${ui.stage.note ?? ''}`;
+    if (glassSig !== lastGlassSig) {
+      lastGlassSig = glassSig;
+      glassDirty = true;
+    }
+    const loadedSteps = Math.max(0, recording.frameCount - 1);
+    if (!sceneMatchesTarget) {
+      if (glassDirty) { glassDirty = false; composer.setGlass(glassRects(renderer.getPixelRatio())); }
+      composer.render();
+      frame.requestedStep = Math.floor(position);
+      frame.loadedSteps = loadedSteps;
+      for (const listener of frameListeners) listener(frame);
+      return;
+    }
     const dt = lastWall === 0 ? 0 : Math.min(0.1, (now - lastWall) / 1000);
     lastWall = now;
     const source = recording, controlHz = scene.controlHz;
     source.follow(position);
-    if (playing && hasPrevious && !awaitingFrame && source.hasFrame(position)) {
+    if (playing && hasPrevious && !awaitingFrame && !dragging && source.hasFrame(position)) {
       position = Math.min(target.horizon, position + dt * speed * controlHz);
-      if (!source.hasFrame(position)) { source.seek(position); publish(); }
+      if (!source.hasFrame(position)) { source.seek(position, false); publish(); }
       if (position === target.horizon) patch({ playing: false });
     }
-    if (!source.hasFrame(position)) {
+    const hasExact = !dragging && source.hasFrame(position);
+    const preview = !hasExact ? source.scrubFrame(position) : null;
+    if (!hasExact && preview === null) {
       awaitingFrame = true;
-      post.render();
+      if (debouncedStatus !== 'buffering' && pendingStatus !== 'buffering') publish();
+      if (glassDirty) { glassDirty = false; composer.setGlass(glassRects(renderer.getPixelRatio())); }
+      composer.render();
       frame.requestedStep = Math.floor(position);
+      frame.loadedSteps = loadedSteps;
       for (const listener of frameListeners) listener(frame);
       return;
     }
-    awaitingFrame = false;
-    seconds = position / controlHz;
+    if (debouncedStatus !== null || pendingStatus !== null) publish();
+    awaitingFrame = !hasExact && !dragging;
     if (hasPrevious) {
       previous.pose.set(state.pose);
       previous.done = state.done;
@@ -228,79 +522,136 @@ export function mountStage(container: HTMLElement): Stage {
       previous.simTime = state.simTime;
       previous.observations = state.observations; previous.reward = state.reward; previous.reset = state.reset;
     }
-    sample(source, controlHz, position, scratchA, scratchB, state);
-    const index = Math.floor(position);
-    const sequential = hasPrevious && index >= lastIndex && index - lastIndex <= MAX_CATCHUP_FRAMES;
+    if (hasExact) {
+      sample(source, controlHz, position, scratchA, scratchB, state);
+    } else {
+      sampleFrame(source.decoder, controlHz, preview!, scratchA, state);
+    }
+    seconds = state.simTime;
+    const index = state.step;
+    const sequential = hasExact && hasPrevious && index >= lastIndex && index - lastIndex <= MAX_CATCHUP_FRAMES;
     events.length = 0;
     if (sequential) for (let i = lastIndex + 1; i <= index; i++) events.push(...source.eventsAt(i));
     update.prev = hasPrevious ? previous : null;
     update.eventLog = source.events;
     update.dtReal = dt;
     update.scrubbed = !sequential;
-    update.position = position;
+    update.position = hasExact ? position : state.step;
     update.controlHz = controlHz;
-    update.frameAt = (i) => { const step = Math.max(0, Math.min(target!.horizon, Math.floor(i))); return source.frameAt(source.hasFrame(step) ? step : index); };
+    update.frameAt = (i) => { const step = Math.max(0, Math.min(target!.horizon, Math.floor(i))); return source.hasFrame(step) ? source.frameAt(step) : (preview ?? source.frameAt(index)); };
     update.poseAt = (i) => { source.decoder.decode(update.frameAt(i), scratchPose); return scratchPose; };
     lastIndex = index;
     hasPrevious = true;
     scene.update(update);
-    post.setBloomPulse(celebrationPulse(scene.scene).bloom);
-    if (--glassCountdown <= 0) { glassCountdown = GLASS_EVERY_FRAMES; post.setGlass(glassRects(renderer.getPixelRatio())); }
-    post.render();
+    composer.setBloomPulse(celebrationPulse(scene.scene).bloom);
+    if (glassDirty) { glassDirty = false; composer.setGlass(glassRects(renderer.getPixelRatio())); }
+    composer.render();
     frame.step = state.step;
     frame.simTime = state.simTime;
-    frame.requestedStep = Math.floor(position);
+    frame.requestedStep = dragging ? state.step : Math.floor(position);
+    frame.loadedSteps = loadedSteps;
     for (const listener of frameListeners) listener(frame);
   };
   raf = requestAnimationFrame(tick);
 
   return {
     setTarget(next) {
-      if (target !== null && next !== null && target.runId === next.runId && target.lane === next.lane && target.hash === next.hash && recording?.error === null && broken === null) return;
+      if (target !== null && next !== null && target.runId === next.runId && target.policy === next.policy && target.lane === next.lane && target.hash === next.hash && recording?.error === null && broken === null) return;
       const sameEnvironment = target?.environment.envId === next?.environment.envId;
-      const key = next === null ? null : keyOf(next);
       if (recording !== null) { recording.onChange = () => {}; recording.drop(); recording = null; }
-      if (next === null || key !== sceneKey && key !== buildingKey) {
-        generation++; buildingKey = null; sceneKey = null;
-        scene?.dispose(); post?.dispose(); scene = null; post = null;
-      }
-      target = next; broken = null; resetCursor(); lastWall = 0;
+      clearPendingStatus();
+      target = next; broken = null; dragging = false; resetCursor(); lastWall = 0;
       if (!sameEnvironment) { position = 0; seconds = 0; frame.step = -1; }
-      if (next === null) { setStage(EMPTY_STAGE); return; }
+      if (next === null) {
+        generation++; buildingKey = null; sceneKey = null; sceneMatchesTarget = false;
+        scene = null;
+        setStage(EMPTY_STAGE);
+        return;
+      }
+      const initialStep = sameEnvironment ? Math.floor(position) : 0;
       let opened: Tape;
-      try { opened = openTape(next.runId, next.lane, next.environment, next.seed, next.horizon, next.hash); }
+      try { opened = openTape(next.runId, next.lane, next.environment, next.seed, next.horizon, next.hash, next.policy, initialStep); }
       catch (error) { failStage(`Could not open ${next.environment.envId}`, error); return; }
       recording = opened;
       const slots = opened.decoder.slots;
       state = frameState(slots); previous = frameState(slots); update.state = state;
       scratchA = new Float32Array(slots); scratchB = new Float32Array(slots); scratchPose = new Float32Array(slots);
+
+      if (opened.geometry !== null) {
+        const key = cacheKeyFor(next.environment.envId, next.seed, opened.geometry);
+        if (key === sceneKey) {
+          sceneMatchesTarget = true;
+          buildingKey = null;
+        } else {
+          const hit = sceneCache.get(key);
+          if (hit) {
+            activateCached(key, hit);
+          } else {
+            generation++; buildingKey = null; sceneMatchesTarget = false;
+            void buildScene(opened).catch(error => { if (recording === opened) { buildingKey = null; failStage('Scene initialization failed', error); } });
+          }
+        }
+      } else {
+        const maybeReuse = sameEnvironment && !seedDependentEnvs.has(next.environment.envId) && sceneKey !== null && sceneKey.startsWith(`${next.environment.envId}:g:`);
+        if (!maybeReuse) {
+          generation++; buildingKey = null; sceneMatchesTarget = false;
+          void sceneOf(next.environment).load().catch(() => {});
+          void MeshoptSimplifier.ready;
+        }
+      }
+
       opened.onChange = () => {
         if (recording !== opened) return;
         publish();
-        if (opened.error === null) void buildScene(key!, opened).catch(error => { if (recording === opened) { buildingKey = null; failStage('Scene initialization failed', error); } });
+        if (opened.error === null && opened.geometry !== null) {
+          void buildScene(opened).catch(error => { if (recording === opened) { buildingKey = null; failStage('Scene initialization failed', error); } });
+        }
       };
-      seekPosition(position);
+      lastPublishedFrames = -1;
+      lastPublishedTicks = -1;
+      seekPosition(position, false);
       publish();
     },
     play() { playing = true; },
     pause() { playing = false; },
     setSpeed(next) { speed = next; },
-    seekStep: (step) => seekPosition(step),
-    stepBy: (delta) => seekPosition(Math.floor(position) + delta),
+    seekStep: (step, activeDrag = false) => seekPosition(step, activeDrag),
+    stepBy: (delta) => seekPosition(Math.floor(position) + delta, false),
     setDebug(on) {
       debug = on;
       scene?.setDebug(on);
     },
     legend: () => scene?.legend ?? null,
     resetCamera: () => scene?.resetCamera(),
+    prewarmScene(environment, seed, horizon) {
+      if (destroyed) return;
+      const dupIdx = prewarmQueue.findIndex((q) => q.environment.envId === environment.envId && q.seed === seed);
+      if (dupIdx >= 0) prewarmQueue.splice(dupIdx, 1);
+      prewarmQueue.unshift({ environment, seed, horizon });
+      if (prewarmQueue.length > 3) prewarmQueue.length = 3;
+      schedulePrewarmPump(30);
+    },
     destroy() {
       destroyed = true;
       generation++;
+      clearPendingStatus();
+      if (prewarmTimer !== null) {
+        clearTimeout(prewarmTimer);
+        prewarmTimer = null;
+      }
+      prewarmQueue.length = 0;
       cancelAnimationFrame(raf);
       observer.disconnect();
+      window.removeEventListener('resize', markGlassDirty);
       recording?.drop();
-      scene?.dispose();
-      post?.dispose();
+      for (const entry of sceneCache.values()) {
+        entry.module.dispose();
+      }
+      sceneCache.clear();
+      scene = null;
+      composer?.dispose();
+      composer = null;
+      disposeLight2D(renderer);
       renderer.dispose();
       canvas.remove();
     },

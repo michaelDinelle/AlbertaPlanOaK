@@ -378,7 +378,7 @@ export class GoalBeacon implements CellPlaced {
   }
 
   flare(strength = 1): void {
-    this.flareAmount = Math.max(this.flareAmount, strength);
+    this.flareAmount = Math.min(1, Math.max(this.flareAmount, Math.max(0, strength)));
   }
 
   update(dt: number, time: number): void {

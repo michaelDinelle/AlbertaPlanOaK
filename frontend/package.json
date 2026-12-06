@@ -4,7 +4,9 @@
   "type": "module",
   "scripts": {
     "dev": "bun --watch server.ts",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build:wasm": "sh wasm/build.sh",
+    "build:native": "sh native/build.sh"
   },
   "dependencies": {
     "meshoptimizer": "^1.1.1",

@@ -89,6 +89,7 @@ class AlbertaPrairieScene extends StageScene<WorldHandle> {
     this.cheetah?.setPose(this.scratch);
     world.setShadowTarget(this.cheetah?.frames[0] ?? 0);
     world.setTime(0);
+    if (this.rig && this.view) world.setView(this.view.update(this.rig, 0), this.camera);
     this.legend.rows = [
       { key: 'speed', label: 'speed', tint: 0x98e1cd, value: () => `${formatSigned(this.ledger.speed)} m/s` },
       { key: 'distance', label: 'distance', tint: 0xf1dfa9, value: () => `${(Math.round(this.ledger.distance * 10) / 10 || 0).toFixed(1)} m` },

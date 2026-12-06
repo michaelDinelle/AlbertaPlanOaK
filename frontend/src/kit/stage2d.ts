@@ -60,7 +60,7 @@ export abstract class Stage2DScene implements SceneModule {
     this.camera.up.set(0, 0, -1);
     this.camera.lookAt(centre.x, 0, centre.y);
     this.fit();
-    const pool = new CelebrationPool({ seed: ctx.seed, name: `${this.stageName}Celebrations`, ...this.poolOptions(ctx) });
+    const pool = new CelebrationPool({ seed: 1, name: `${this.stageName}Celebrations`, ...this.poolOptions(ctx) });
     attachCelebrations(this.scene, pool);
     this.pool = pool;
     const overlay = new GroundTruthOverlay(ctx.geometry, { camera: this.camera, name: `${this.stageName}GroundTruth`, ...this.overlayOptions(ctx) });
@@ -72,7 +72,7 @@ export abstract class Stage2DScene implements SceneModule {
     light.setEnabled(!this.debugOn);
     this.light = light;
     await this.build(ctx, { ctx, pool, light, time: ctx.time() });
-    light.render();
+    light.setEnabled(!this.debugOn);
   }
 
   update(frame: FrameUpdate): void {

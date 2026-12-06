@@ -8,6 +8,7 @@ const tone = (value: string): string => value.startsWith('+') ? 'text-good' : va
 
 export function SceneLegend({ stage }: { stage: RefObject<Stage | null> }) {
   const [spec, setSpec] = useState<LegendSpec | null>(null);
+  const specRef = useRef<LegendSpec | null>(null);
   const values = useRef(new Map<string, HTMLSpanElement>());
   const note = useRef<HTMLSpanElement | null>(null);
   const bar = useRef<HTMLDivElement | null>(null);
@@ -16,7 +17,10 @@ export function SceneLegend({ stage }: { stage: RefObject<Stage | null> }) {
   useEffect(() => {
     const listen = (): void => {
       const next = stage.current?.legend() ?? null;
-      setSpec(held => (held === next ? held : next));
+      if (next !== specRef.current) {
+        specRef.current = next;
+        setSpec(next);
+      }
       const now = performance.now();
       if (next === null || now - lastAt.current < 150) return;
       lastAt.current = now;

@@ -74,7 +74,7 @@ export abstract class StageScene<W extends WorldCore> implements SceneModule {
     this.camera = rig.camera;
     rig.snap();
     const pool = new CelebrationPool({
-      seed: ctx.seed,
+      seed: 1,
       name: `${this.stageName}Celebrations`,
       ...this.poolOptions(ctx),
     });
