@@ -683,7 +683,7 @@ static void followJob(const char *dir, const char *self) {
     }
 }
 
-typedef struct { const char *date, *era, *col, *title; double sps, overall, axes[8]; } RadarStep;
+typedef struct { const char *date, *era, *col; double sps, overall, axes[8]; } RadarStep;
 typedef struct { char *dir; size_t n; _Atomic size_t nxt; _Atomic int fail; } RPool;
 static double clampD(double v, double lo, double hi) { return v < lo ? lo : v > hi ? hi : v; }
 static double smoothD(double u) { u = clampD(u, 0.0, 1.0); return u * u * (3.0 - 2.0 * u); }
@@ -761,7 +761,7 @@ static void drawRadarFrame(FILE *f, const RadarStep *M, int nM, int seg, double 
 
     fprintf(f, "<circle cx=\"551\" cy=\"82\" r=\"5\" fill=\"%s\"/>\n", meta->col);
     svgTxt(f, 564, 88, 18, "#243044", "start", 700, "%s", meta->era);
-    svgTxt(f, 545, 108, 12, "#637084", "start", 400, "%s \xc2\xb7 %s", meta->date, meta->title);
+    svgTxt(f, 545, 108, 12, "#637084", "start", 400, "%s", meta->date);
     fprintf(f, "<line x1=\"545\" y1=\"123\" x2=\"928\" y2=\"123\" stroke=\"#e2e8f0\" stroke-width=\"1\"/>\n");
     svgTxt(f, 545, 142, 10, "#647084", "start", 700, "OVERALL RANKING \xc2\xb7 245 ENVS");
     double vals[4] = { overall, 1.0, ppoAll, 0.0 };
@@ -822,18 +822,18 @@ static void drawRadarFrame(FILE *f, const RadarStep *M, int nM, int seg, double 
 static void cmdRadar(void) {
     static const char *const CT[8] = {"control","navigation","memory","decision","prediction","world","games","puzzles"}, *const PN[3] = {"oracle","ppo","random"};
     static const RadarStep HIST[12] = {
-        {"Apr 8, 2026", "Meta \xc2\xb7 Muse Spark", "#ec4899", "First prototype \xc2\xb7 uncentered TD", 650.0, -0.007129341102548437, {0.0011315957168112972, -0.031028943885240884, 0.008656356354805715, -0.3249959927888051, 0.09032891951316875, -0.03752877416184193, 0.07359881728158509, 0.1052759174122809}},
-        {"Apr 14, 2026", "GPT-5.4", "#10b981", "One-kernel runtime \xc2\xb7 meta-steps", 1017.0, -0.05791076137249011, {-0.2799973824460771, 0.07057204820702828, -0.07109855935228099, -0.367457128558879, 0.02151400042736986, -0.046011431544395825, 0.07901203197562938, 0.10510537737064021}},
-        {"Apr 19, 2026", "Opus 4.7 \xc2\xb7 Cursor", "#f59e0b", "Deep Fourier + MetaOptimize", 1615.0, -0.02746495871866456, {-0.061247958873323044, 0.010938548455731598, -0.03253135649543435, -0.2629677251566249, -0.030850871293586653, 0.028133422054828914, 0.049025188890840225, 0.07678602145736751}},
-        {"Apr 26, 2026", "Codex \xc2\xb7 GPT-5.5", "#14b8a6", "FC-STOMP walking \xc2\xb7 Metal", 3772.0, -0.016827817468461393, {-0.14511590822025663, 0.07095927792765863, 0.0012820707342198422, -0.17278170758510517, -0.028795412711621678, -0.03703035244512134, 0.05692834250797311, 0.10511150300544371}},
-        {"Jul 5, 2026", "Claude Fable 5", "#a855f7", "Mark VIII \xc2\xb7 tanh-bounded actor", 470000.0, 0.043968358203975384, {-0.18746523110142577, 0.0319719228316203, -0.020098685647504333, 0.07095938078448118, 0.23219595797671133, -0.04036431187671938, 0.11255222278517994, 0.10597508297847892}},
-        {"Sep 14, 2026", "Claude Opus 5", "#8b5cf6", "Metal presets \xc2\xb7 twin model", 917000.0, 0.35848988076069993, {0.358801382635306, 0.307356886130711, 0.48353723570462614, 0.7305006330294214, 0.47945441263292277, 0.1844772702947128, 0.18237894081803854, 0.17401383184615382}},
-        {"Sep 23, 2026", "Claude Opus 5.5", "#6366f1", "C engine \xc2\xb7 245-env debut", 4464909.0, 0.361770, {0.437656, 0.239534, 0.473065, 0.739377, 0.470211, 0.180689, 0.185742, 0.170040}},
-        {"Sep 26, 2026", "Claude Opus 5.5", "#6366f1", "Q-cell arm overtakes PPO", 6324857.0, 0.525215, {0.648314, 0.492014, 0.574996, 0.881842, 0.824497, 0.295818, 0.262807, 0.381748}},
-        {"Nov 19, 2026", "Gemini Neon", "#3b82f6", "Wave 1 \xc2\xb7 Dyna-PS + NEON SIMD engine", 7205505.0, 0.539272, {0.646482, 0.591000, 0.570126, 0.888579, 0.849090, 0.297459, 0.267014, 0.384115}},
-        {"Nov 20, 2026", "Gemini Neon", "#3b82f6", "Wave 2 \xc2\xb7 L1 SIMD + 32K world model", 8636290.0, 0.546266, {0.657170, 0.617924, 0.600044, 0.886205, 0.851351, 0.298010, 0.263160, 0.381700}},
-        {"Nov 20, 2026", "Gemini Neon", "#3b82f6", "Waves 3\xe2\x80\x93""5 \xc2\xb7 SwiGLU hidden units + decay", 9325948.0, 0.552383, {0.672955, 0.619074, 0.607066, 0.887465, 0.848672, 0.302466, 0.272424, 0.383059}},
-        {"Nov 20, 2026", "Gemini Neon", "#3b82f6", "Waves 6\xe2\x80\x93""8 \xc2\xb7 Speed Core 6.1 + Euclid", 11725835.0, 0.555341, {0.692757, 0.619074, 0.607066, 0.887465, 0.848877, 0.302466, 0.273073, 0.383053}}
+        {"Apr 8, 2026", "Meta \xc2\xb7 Muse Spark", "#ec4899", 650.0, -0.007129341102548437, {0.0011315957168112972, -0.031028943885240884, 0.008656356354805715, -0.3249959927888051, 0.09032891951316875, -0.03752877416184193, 0.07359881728158509, 0.1052759174122809}},
+        {"Apr 14, 2026", "GPT-5.4", "#10b981", 1017.0, -0.05791076137249011, {-0.2799973824460771, 0.07057204820702828, -0.07109855935228099, -0.367457128558879, 0.02151400042736986, -0.046011431544395825, 0.07901203197562938, 0.10510537737064021}},
+        {"Apr 19, 2026", "Opus 4.7 \xc2\xb7 Cursor", "#f59e0b", 1615.0, -0.02746495871866456, {-0.061247958873323044, 0.010938548455731598, -0.03253135649543435, -0.2629677251566249, -0.030850871293586653, 0.028133422054828914, 0.049025188890840225, 0.07678602145736751}},
+        {"Apr 26, 2026", "Codex \xc2\xb7 GPT-5.5", "#14b8a6", 3772.0, -0.016827817468461393, {-0.14511590822025663, 0.07095927792765863, 0.0012820707342198422, -0.17278170758510517, -0.028795412711621678, -0.03703035244512134, 0.05692834250797311, 0.10511150300544371}},
+        {"Jul 5, 2026", "Claude Fable 5", "#a855f7", 470000.0, 0.043968358203975384, {-0.18746523110142577, 0.0319719228316203, -0.020098685647504333, 0.07095938078448118, 0.23219595797671133, -0.04036431187671938, 0.11255222278517994, 0.10597508297847892}},
+        {"Sep 14, 2026", "Claude Opus 5", "#8b5cf6", 917000.0, 0.35848988076069993, {0.358801382635306, 0.307356886130711, 0.48353723570462614, 0.7305006330294214, 0.47945441263292277, 0.1844772702947128, 0.18237894081803854, 0.17401383184615382}},
+        {"Sep 23, 2026", "Claude Opus 5.5", "#6366f1", 4464909.0, 0.361770, {0.437656, 0.239534, 0.473065, 0.739377, 0.470211, 0.180689, 0.185742, 0.170040}},
+        {"Sep 26, 2026", "Claude Opus 5.5", "#6366f1", 6324857.0, 0.525215, {0.648314, 0.492014, 0.574996, 0.881842, 0.824497, 0.295818, 0.262807, 0.381748}},
+        {"Nov 19, 2026", "Gemini Neon", "#3b82f6", 7205505.0, 0.539272, {0.646482, 0.591000, 0.570126, 0.888579, 0.849090, 0.297459, 0.267014, 0.384115}},
+        {"Nov 20, 2026", "Gemini Neon", "#3b82f6", 8636290.0, 0.546266, {0.657170, 0.617924, 0.600044, 0.886205, 0.851351, 0.298010, 0.263160, 0.381700}},
+        {"Nov 20, 2026", "Gemini Neon", "#3b82f6", 9325948.0, 0.552383, {0.672955, 0.619074, 0.607066, 0.887465, 0.848672, 0.302466, 0.272424, 0.383059}},
+        {"Nov 20, 2026", "Gemini Neon", "#3b82f6", 11725835.0, 0.555341, {0.692757, 0.619074, 0.607066, 0.887465, 0.848877, 0.302466, 0.273073, 0.383053}}
     };
     char *best = readLine(pf("%s/best", REPO)); Rec *oak = loadRec(pf("%s/%s", BENCH, best)); JV *lk = jFile(pf("%s/%s/baselines.json", BENCH, best)); RCache rc = {0};
     char *ea[] = { pf("%s/%s/oak", BENCH, best),"envs",NULL }, *eo = NULL; if (runProc(ea, REPO, &eo, 1, false)) die("envs"); JV *cj = jParse(eo); free(eo);
@@ -850,7 +850,7 @@ static void cmdRadar(void) {
     for (int g = 0; g < 9; g++) for (int a = 0; a < 4; a++) ax[g][a] /= (double)ac[g];
     for (int i = 0; i < 8; i++) axPpo[i] = ax[i][2];
     RadarStep M[13]; for (int i = 0; i < 12; i++) M[i] = HIST[i];
-    M[12] = (RadarStep){ "Current best", "Gemini Neon", "#3b82f6", xdup(pf("Waves 9\xe2\x80\x93""11 \xc2\xb7 R-Max + %.1fM SPS core", sps[0] / 1e6)), sps[0], ax[8][0], {0} };
+    M[12] = (RadarStep){ "Current best", "Gemini Neon", "#3b82f6", sps[0], ax[8][0], {0} };
     for (int i = 0; i < 8; i++) M[12].axes[i] = ax[i][0];
     char fd[PATH_MAX]; snprintf(fd, sizeof fd, "%s/.build/radar-frames", REPO); rmRf(fd); mkdirP(fd);
     size_t nf = 0u;
@@ -891,9 +891,9 @@ static void cmdRadar(void) {
     fwrite(rm, 1u, (size_t)(hd - rm) + strlen(mk), rf);
     fprintf(rf, "\n### OaK evolution\n\nNormalized score `(agent - random) / (oracle - random)` across all %zu environments (32 seeds x 1M steps, final 100k terminal window; current best `%.7s`). Categories: ", ne, best);
     for (int i = 0; i < 8; i++) fprintf(rf, "%s`%s` (n=%zu)", i ? ", " : "", CT[i], ac[i]);
-    fputs(".\n\n| Date | Model | Milestone | Steps/s | Overall | Control | Navigation | Memory | Decision | Prediction | World | Games | Puzzles |\n|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n", rf);
+    fputs(".\n\n| Date | Model | Steps/s | Overall | Control | Navigation | Memory | Decision | Prediction | World | Games | Puzzles |\n|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n", rf);
     for (int i = 0; i < 13; i++) {
-        fprintf(rf, "| %s | %s | %s | %s | %.4f", M[i].date, M[i].era, M[i].title, fmtCommas(M[i].sps), M[i].overall);
+        fprintf(rf, "| %s | %s | %s | %.4f", M[i].date, M[i].era, fmtCommas(M[i].sps), M[i].overall);
         for (int c = 0; c < 8; c++) fprintf(rf, " | %.4f", M[i].axes[c]);
         fputs(" |\n", rf);
     }
@@ -901,14 +901,14 @@ static void cmdRadar(void) {
     static const char *const BL_NM[3] = { "PPO", "Oracle", "Random" };
     for (int b = 0; b < 3; b++) {
         int a = BL_IDX[b];
-        fprintf(rf, "| Baseline | %s | Reference policy | %s | %.4f", BL_NM[b], fmtCommas(sps[a]), ax[8][a]);
+        fprintf(rf, "| Baseline | %s | %s | %.4f", BL_NM[b], fmtCommas(sps[a]), ax[8][a]);
         for (int c = 0; c < 8; c++) fprintf(rf, " | %.4f", ax[c][a]);
         fputs(" |\n", rf);
     }
     fprintf(rf, "\n### Best recording (`%.7s`)\n\n| Environment | Category | OaK | Oracle | Random | PPO | Score |\n|---|---|---:|---:|---:|---:|---:|\n", best);
     for (size_t e = 0u; e < ne; e++) fprintf(rf, "| %s | %s | %s | %s | %s | %s | %s |\n", rs[e].env, rs[e].cat, fmtVal(rs[e].m[0]), fmtVal(rs[e].m[1]), fmtVal(rs[e].m[3]), fmtVal(rs[e].m[2]), fmtVal((rs[e].m[0] - rs[e].m[3]) / (rs[e].m[1] - rs[e].m[3])));
     fputs("\n</details>\n", rf);
-    fclose(rf); free(rm); free((void *)M[12].title); for (int g = 0; g < 9; g++) printf("%-11s n=%3zu  OaK %+.3f  Oracle %+.3f  PPO %+.3f  Random %+.3f\n", g < 8 ? CT[g] : "all", ac[g], ax[g][0], ax[g][1], ax[g][2], ax[g][3]);
+    fclose(rf); free(rm); for (int g = 0; g < 9; g++) printf("%-11s n=%3zu  OaK %+.3f  Oracle %+.3f  PPO %+.3f  Random %+.3f\n", g < 8 ? CT[g] : "all", ac[g], ax[g][0], ax[g][1], ax[g][2], ax[g][3]);
     free(best); free(rs); freeRec(oak);
 }
 
