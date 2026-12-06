@@ -23,9 +23,13 @@ static uint32_t g_allSharedLoaded;
 static uint32_t *g_evalExtra;
 static uint32_t *g_evalExtraRaw;
 static uint32_t g_extraCapWords;
+static uint32_t *g_initExtra;
+static uint32_t *g_initExtraRaw;
+static uint32_t g_initExtraCapWords;
 static uint32_t *g_evalBuf;
 static size_t g_evalCap;
 static Lane g_evalLane;
+static Lane g_initLane;
 
 static BundleSlot g_slots[OAK_SLOTS];
 static uint32_t g_activeSlot;
@@ -75,6 +79,16 @@ static void ensure_extra_cap(uint32_t extraWords) {
     if (!g_evalExtraRaw) __builtin_trap();
     g_evalExtra = (uint32_t *)(((uintptr_t)g_evalExtraRaw + 63u) & ~(uintptr_t)63u);
     g_extraCapWords = extraWords;
+}
+
+static void ensure_init_extra_cap(uint32_t extraWords) {
+    if (extraWords <= g_initExtraCapWords) return;
+    free(g_initExtraRaw);
+    size_t allocWords = (size_t)extraWords + 64u;
+    g_initExtraRaw = (uint32_t *)calloc(allocWords, 4u);
+    if (!g_initExtraRaw) __builtin_trap();
+    g_initExtra = (uint32_t *)(((uintptr_t)g_initExtraRaw + 63u) & ~(uintptr_t)63u);
+    g_initExtraCapWords = extraWords;
 }
 
 static void ensure_eval_cap(size_t need) {
@@ -170,12 +184,11 @@ EMSCRIPTEN_KEEPALIVE uint32_t wasm_init_frame(uint32_t envId, uint32_t seed, uin
     uint32_t viewWords = env_view(spec->id, 0, 0, 0, 0);
     uint32_t width = spec->words + viewWords + spec->obs + controls + 2u;
     uint32_t extraWords = env_extraWords(spec->id, horizon);
-    ensure_extra_cap(extraWords);
+    ensure_init_extra_cap(extraWords);
     ensure_eval_cap((size_t)OAK_EVAL_CAP * width * 4u);
-    g_cursorValid = 0u;
-    init_env_lane(spec, seed, horizon, extraWords, &g_evalLane, g_evalExtra);
+    init_env_lane(spec, seed, horizon, extraWords, &g_initLane, g_initExtra);
     float zeroCtrl[OAK_ENV_ACT_MAX] = {0};
-    pack_frame(spec, controls, &g_evalLane, g_evalExtra, zeroCtrl, g_evalBuf);
+    pack_frame(spec, controls, &g_initLane, g_initExtra, zeroCtrl, g_evalBuf);
     g_lastWidth = width;
     g_lastControls = controls;
     return width;

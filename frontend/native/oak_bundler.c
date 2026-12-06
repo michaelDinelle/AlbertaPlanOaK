@@ -14,7 +14,7 @@
 #include "lane.h"
 
 #define INTERACTIVE_THREADS 4
-#define PREWARM_THREADS 8
+#define PREWARM_THREADS 3
 
 enum { JOB_STREAM = 0, JOB_SHARED = 1 };
 

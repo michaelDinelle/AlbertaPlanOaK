@@ -3,10 +3,14 @@ import type { Policy } from '../data/layout';
 import type { TapeHeader } from '../data/replay';
 import { sceneOf } from '../scenes/table';
 import { blockOf, frameOf, type Block } from '../sim/events';
-import { emptyStream, NO_EVENTS, type EnvDecoder, type EnvFrame, type EnvGeometry, type EventStream, type SimEvent } from '../sim/types';
+import { emptyStream, NO_EVENTS, SIM_EVENT_TYPES, type EnvDecoder, type EnvFrame, type EnvGeometry, type EventStream, type SimEvent } from '../sim/types';
 import { tickAccumulator, type Tick } from './recording';
 
-export const WINDOW_BLOCKS = 4;
+export const WINDOW_BLOCKS = 32;
+const LOOKAHEAD_BLOCKS = 8;
+const HISTORY_BLOCKS = 12;
+const KEEP_BEHIND_BLOCKS = 14;
+const KEEP_AHEAD_BLOCKS = 20;
 const KEYFRAME_CACHE_MAX = 256;
 const INIT_CACHE_MAX = 512;
 const BLOCK_FRAMES = 256;
@@ -234,7 +238,7 @@ export function prewarmBundles(items: readonly BundleRef[]): void {
   }
   const workerPrefetch = items
     .filter((i) => i.envId && i.policy && i.seed !== undefined && i.horizon !== undefined && i.expectedHash)
-    .slice(0, 6)
+    .slice(0, 3)
     .map((i) => ({
       runId: i.runId,
       lane: i.lane,
@@ -315,8 +319,6 @@ export function openTape(
   let accumulator: ReturnType<typeof tickAccumulator> | null = null;
   let ticks: Tick[] = [];
   let targetBlock = Math.floor(Math.max(0, initialStep) / BLOCK_FRAMES);
-  let exactStep = -1;
-  let exactFrame: EnvFrame | null = null;
 
   const blocks = new Map<number, Block>();
   const pending = new Set<number>();
@@ -365,8 +367,8 @@ export function openTape(
   }
 
   const trim = (anchor: number) => {
-    const keepFrom = Math.max(0, anchor - 1);
-    const keepTo = keepFrom + WINDOW_BLOCKS + 4;
+    const keepFrom = Math.max(0, anchor - KEEP_BEHIND_BLOCKS);
+    const keepTo = anchor + KEEP_AHEAD_BLOCKS;
     for (const block of blocks.keys()) {
       if (block !== 0 && (block < keepFrom || block >= keepTo)) blocks.delete(block);
     }
@@ -376,18 +378,23 @@ export function openTape(
     if (!header) return;
     const totalBlocks = Math.ceil(header.frames / header.blockFrames);
     const from = Math.max(0, anchor);
-    const to = Math.min(totalBlocks, from + WINDOW_BLOCKS);
-    let runStart = -1;
-    for (let block = from; block <= to; block++) {
-      const endStep = Math.min(horizon, (block + 1) * header.blockFrames - 1);
-      const needed = block < to && endStep <= loadedSteps && !blocks.has(block) && !pending.has(block);
-      if (needed) {
-        pending.add(block);
-        if (runStart < 0) runStart = block;
-      } else if (runStart >= 0) {
-        worker.postMessage({ type: 'range', opId, startBlock: runStart, count: block - runStart });
-        runStart = -1;
+    const to = Math.min(totalBlocks, from + LOOKAHEAD_BLOCKS);
+    const needed: number[] = [];
+    const consider = (b: number) => {
+      if (b < 0 || b >= totalBlocks || blocks.has(b) || pending.has(b)) return;
+      const endStep = Math.min(horizon, (b + 1) * header!.blockFrames - 1);
+      if (endStep <= loadedSteps) {
+        pending.add(b);
+        needed.push(b);
       }
+    };
+    if (from > 0) consider(from - 1);
+    consider(from);
+    for (let b = from + 1; b < to; b++) consider(b);
+    const histStart = Math.max(0, from - HISTORY_BLOCKS);
+    for (let b = histStart; b <= from - 2; b++) consider(b);
+    if (needed.length > 0) {
+      worker.postMessage({ type: 'range', opId, blocks: needed });
     }
   };
 
@@ -462,6 +469,7 @@ export function openTape(
           }
         }
       }
+      want(targetBlock);
       notify(false);
     } else if (m.type === 'complete') {
       loadedSteps = Math.max(loadedSteps, m.loadedSteps);
@@ -469,11 +477,7 @@ export function openTape(
         keyStore.loadedSteps = Math.max(keyStore.loadedSteps, m.loadedSteps);
         keyStore.complete = true;
       }
-      notify(true);
-    } else if (m.type === 'exact') {
-      if (!header) return;
-      exactStep = m.step;
-      exactFrame = frameOf(blockOf(m.buffer), 0, m.step, header);
+      want(targetBlock);
       notify(true);
     } else if (m.type === 'block') {
       if (!header || !accumulator) return;
@@ -495,6 +499,17 @@ export function openTape(
   };
   activeHandler = handler;
 
+  const initialAnchor = Math.floor(Math.max(0, initialStep) / BLOCK_FRAMES);
+  const totalInitialBlocks = Math.ceil((horizon + 1) / BLOCK_FRAMES);
+  const addInitial = (b: number) => {
+    if (b >= 0 && b < totalInitialBlocks) pending.add(b);
+  };
+  if (initialAnchor > 0) addInitial(initialAnchor - 1);
+  addInitial(initialAnchor);
+  for (let k = 1; k < LOOKAHEAD_BLOCKS; k++) addInitial(initialAnchor + k);
+  const initHistStart = Math.max(0, initialAnchor - HISTORY_BLOCKS);
+  for (let b = initHistStart; b <= initialAnchor - 2; b++) addInitial(b);
+
   worker.postMessage({
     type: 'open',
     opId,
@@ -507,7 +522,8 @@ export function openTape(
     horizon,
     expectedHash: hash.toString(16).padStart(16, '0'),
     initialStep,
-    windowBlocks: WINDOW_BLOCKS,
+    windowBlocks: LOOKAHEAD_BLOCKS,
+    historyBlocks: HISTORY_BLOCKS,
     needInit: geometry === null,
   });
 
@@ -523,9 +539,9 @@ export function openTape(
   const hasFrame = (i: number): boolean => {
     if (closed || !header) return false;
     const step = Math.floor(i);
+    if (step < 0 || step >= header.frames) return false;
     if (step === 0) return initial !== null;
-    if (exactFrame && exactStep === step) return true;
-    if (step < 0 || step > loadedSteps) return false;
+    if (step > loadedSteps) return false;
     const blockIndex = Math.floor(step / header.blockFrames);
     const block = blocks.get(blockIndex);
     if (!block) return false;
@@ -540,9 +556,6 @@ export function openTape(
     const blockIndex = Math.floor(step / header.blockFrames);
     const block = blocks.get(blockIndex);
     if (block) return frameOf(block, step - blockIndex * header.blockFrames, step, header);
-    if (exactFrame && exactStep === step) return exactFrame;
-    const kf = keyframeFor(step);
-    if (kf) return kf;
     throw new Error(`Replay step ${step} is unavailable`);
   };
 
@@ -565,8 +578,26 @@ export function openTape(
     hasFrame,
     frameAt,
     scrubFrame,
-    eventsAt: (step) => {
-      if (step <= 0 || !hasFrame(step) || !hasFrame(step - 1)) return NO_EVENTS;
+    eventsAt: (i) => {
+      if (!header || !hasFrame(i)) return NO_EVENTS;
+      const step = Math.floor(i);
+      const block = stream.blocks[Math.floor(step / header.blockFrames)];
+      if (block) {
+        let lo = 0, hi = block.steps.length;
+        while (lo < hi) { const mid = (lo + hi) >>> 1; if (block.steps[mid]! < step) lo = mid + 1; else hi = mid; }
+        if (lo >= block.steps.length || block.steps[lo] !== step) return NO_EVENTS;
+        const out: SimEvent[] = [];
+        for (let at = lo; at < block.steps.length && block.steps[at] === step; at++) {
+          const type = SIM_EVENT_TYPES[block.kinds[at]!]!;
+          if (type === 'collection') out.push({ type, item: (['banana', 'onion', 'jellyBean', 'truffle'] as const)[block.values[at]!]!, reward: frameAt(step).reward as -1 | 0 | 1, x: block.cellX[at]!, y: block.cellY[at]! });
+          else if (type === 'cue' || type === 'place') out.push({ type, value: block.values[at]! });
+          else if (type === 'key') out.push({ type, index: block.values[at]! });
+          else if (type === 'door') out.push({ type, index: block.values[at]! & 0xffff, open: block.values[at]! >>> 16 !== 0 });
+          else out.push({ type });
+        }
+        return out;
+      }
+      if (step <= 0 || !hasFrame(step - 1)) return NO_EVENTS;
       return decoder.deriveEvents(frameAt(step - 1), frameAt(step));
     },
     follow(position) {
@@ -581,14 +612,30 @@ export function openTape(
     seek(position, dragging = false) {
       if (closed) return;
       const step = Math.max(0, Math.min(horizon, Math.floor(position)));
-      targetBlock = Math.floor(step / BLOCK_FRAMES);
+      const anchor = Math.floor(step / BLOCK_FRAMES);
+      targetBlock = anchor;
       if (dragging) return;
-      if (!hasFrame(step)) {
-        pending.clear();
-        worker.postMessage({ type: 'exact', opId, step, startBlock: targetBlock, count: WINDOW_BLOCKS });
-      } else {
-        want(targetBlock);
+      if (blocks.has(anchor)) {
+        want(anchor);
+        return;
       }
+      if (pending.has(anchor)) return;
+      pending.clear();
+      const totalBlocks = Math.ceil((horizon + 1) / BLOCK_FRAMES);
+      const list: number[] = [];
+      const add = (b: number) => {
+        if (b >= 0 && b < totalBlocks && !blocks.has(b) && !pending.has(b)) {
+          pending.add(b);
+          list.push(b);
+        }
+      };
+      const immediateCount = anchor > 0 && !blocks.has(anchor - 1) ? 2 : 1;
+      if (anchor > 0) add(anchor - 1);
+      add(anchor);
+      for (let k = 1; k < LOOKAHEAD_BLOCKS; k++) add(anchor + k);
+      const histStart = Math.max(0, anchor - HISTORY_BLOCKS);
+      for (let b = histStart; b <= anchor - 2; b++) add(b);
+      if (list.length > 0) worker.postMessage({ type: 'jump', opId, blocks: list, immediateCount });
     },
     drop() {
       if (closed) return;

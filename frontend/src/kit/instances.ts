@@ -18,55 +18,27 @@ type Batch = { box: THREE.Box3; mesh: THREE.InstancedMesh; selected: Chunk[]; qu
 type View = { camera: THREE.Camera; shadow: boolean; matrix: THREE.Matrix4; revision: number; height: number; batches: Batch[][] };
 const sources = new WeakMap<THREE.Object3D, SpatialInstances>();
 const detailCache = new WeakMap<THREE.BufferGeometry, Detail[]>();
-const simplifiedIndexCache = new Map<string, Array<{ indices: Uint32Array; error: number }>>();
 const sceneIndex = new WeakMap<THREE.Scene, { version: number; children: number; instances: SpatialInstances[]; shadowCameras: Set<THREE.Camera> }>();
 let spatialVersion = 0;
 const matrix = new THREE.Matrix4(), localView = new THREE.Matrix4(), frustum = new THREE.Frustum();
-
-function geometrySignature(source: THREE.BufferGeometry): string | null {
-  const pos = source.getAttribute('position');
-  if (!pos || !source.name) return null;
-  const arr = pos.array as Float32Array;
-  const n = arr.length;
-  if (n < 9) return null;
-  const mid = ((n / 6) | 0) * 3;
-  return `${source.name}:${pos.count}:${source.index?.count ?? 0}:${arr[0]!.toFixed(3)},${arr[1]!.toFixed(3)},${arr[mid]!.toFixed(3)},${arr[n - 1]!.toFixed(3)}`;
-}
 
 function details(source: THREE.BufferGeometry): Detail[] {
   let levels = detailCache.get(source);
   if (levels) return levels;
   levels = [{ geometry: source, error: 0 }]; detailCache.set(source, levels);
   if ((source.index?.count ?? source.getAttribute('position').count) < 96) return levels;
-  const sig = geometrySignature(source);
   const welded = mergeVertices(source), position = welded.getAttribute('position');
-  const cachedReduced = sig ? simplifiedIndexCache.get(sig) : undefined;
-  if (cachedReduced) {
-    for (const entry of cachedReduced) {
-      const geometry = new THREE.BufferGeometry();
-      for (const [name, attribute] of Object.entries(welded.attributes)) geometry.setAttribute(name, attribute);
-      geometry.setIndex(new THREE.BufferAttribute(entry.indices, 1));
-      geometry.boundingBox = source.boundingBox;
-      geometry.boundingSphere = source.boundingSphere;
-      levels.push({ geometry, error: entry.error });
-    }
-  } else {
-    const indices = Uint32Array.from(welded.index!.array), attributes = Object.entries(welded.attributes).filter(([name]) => name !== 'position');
-    const stride = attributes.reduce((sum, [, value]) => sum + value.itemSize, 0), weights = attributes.flatMap(([name, value]) => Array(value.itemSize).fill(name === 'normal' ? 0.15 : name === 'uv' ? 0.1 : 1));
-    const values = new Float32Array(position.count * stride);
-    for (let i = 0; i < position.count; i++) { let at = i * stride; for (const [, value] of attributes) for (let j = 0; j < value.itemSize; j++) values[at++] = value.getComponent(i, j); }
-    const saved: Array<{ indices: Uint32Array; error: number }> = [];
-    for (let count = Math.floor(indices.length / 12) * 3; count >= 12; count = Math.floor(count / 12) * 3) {
-      const [reduced, error] = MeshoptSimplifier.simplifyWithAttributes(indices, position.array as Float32Array, 3, values, stride, weights, null, count, 1e6, ['ErrorAbsolute', 'Prune', 'Permissive']);
-      if (reduced.length >= (levels.at(-1)!.geometry.index?.count ?? indices.length) * 0.8 || reduced.length < 3) break;
-      const err = Math.max(error, levels.at(-1)!.error * 1.8, 1e-5);
-      const geometry = new THREE.BufferGeometry();
-      for (const [name, attribute] of Object.entries(welded.attributes)) geometry.setAttribute(name, attribute);
-      geometry.setIndex(new THREE.BufferAttribute(reduced, 1)); geometry.boundingBox = source.boundingBox; geometry.boundingSphere = source.boundingSphere;
-      levels.push({ geometry, error: err });
-      saved.push({ indices: reduced, error: err });
-    }
-    if (sig && simplifiedIndexCache.size < 128) simplifiedIndexCache.set(sig, saved);
+  const indices = Uint32Array.from(welded.index!.array), attributes = Object.entries(welded.attributes).filter(([name]) => name !== 'position');
+  const stride = attributes.reduce((sum, [, value]) => sum + value.itemSize, 0), weights = attributes.flatMap(([name, value]) => Array(value.itemSize).fill(name === 'normal' ? 0.15 : name === 'uv' ? 0.1 : 1));
+  const values = new Float32Array(position.count * stride);
+  for (let i = 0; i < position.count; i++) { let at = i * stride; for (const [, value] of attributes) for (let j = 0; j < value.itemSize; j++) values[at++] = value.getComponent(i, j); }
+  for (let count = Math.floor(indices.length / 12) * 3; count >= 12; count = Math.floor(count / 12) * 3) {
+    const [reduced, error] = MeshoptSimplifier.simplifyWithAttributes(indices, position.array as Float32Array, 3, values, stride, weights, null, count, 1e6, ['ErrorAbsolute', 'Prune', 'Permissive']);
+    if (reduced.length >= (levels.at(-1)!.geometry.index?.count ?? indices.length) * 0.8 || reduced.length < 3) break;
+    const geometry = new THREE.BufferGeometry();
+    for (const [name, attribute] of Object.entries(welded.attributes)) geometry.setAttribute(name, attribute);
+    geometry.setIndex(new THREE.BufferAttribute(reduced, 1)); geometry.boundingBox = source.boundingBox; geometry.boundingSphere = source.boundingSphere;
+    levels.push({ geometry, error: Math.max(error, levels.at(-1)!.error * 1.8, 1e-5) });
   }
   source.addEventListener('dispose', () => { for (const level of levels!.slice(1)) level.geometry.dispose(); welded.dispose(); detailCache.delete(source); });
   return levels;
@@ -234,6 +206,15 @@ export class SpatialInstances {
   dispose(): void { for (const batch of this.retired.splice(0)) this.dropBatch(batch); for (const view of this.views.values()) for (const batch of view.batches.flat()) if (batch) this.dropBatch(batch); this.views.clear(); this.chunks.clear(); this.batches.clear(); this.totalCount = 0; sources.delete(this.group); spatialVersion++; this.group.removeFromParent(); }
 }
 
+function isVisibleInTree(object: THREE.Object3D): boolean {
+  let cur: THREE.Object3D | null = object;
+  while (cur) {
+    if (!cur.visible) return false;
+    cur = cur.parent;
+  }
+  return true;
+}
+
 export function prepareInstances(scene: THREE.Scene, camera: THREE.Camera, target: THREE.RenderTarget | null): void {
   if (!target) return;
   let cached = sceneIndex.get(scene);
@@ -251,6 +232,6 @@ export function prepareInstances(scene: THREE.Scene, camera: THREE.Camera, targe
   if (cached.instances.length === 0) return;
   const shadow = cached.shadowCameras.has(camera);
   for (const source of cached.instances) {
-    if (source.group.visible) source.prepare(camera, target.height, shadow);
+    if (isVisibleInTree(source.group)) source.prepare(camera, target.height, shadow);
   }
 }
