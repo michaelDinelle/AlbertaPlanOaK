@@ -69,8 +69,9 @@ class AlpineLakeScene extends StageScene<WorldHandle> {
     };
   }
 
-  protected start(): void {
+  protected start(_ctx: SceneContext, world: WorldHandle): void {
     this.arm?.setState(0, 0);
+    if (this.rig && this.view) world.setView(this.view.update(this.rig, 0), this.camera);
   }
 
   protected tick(frame: FrameUpdate, { ctx, world, pool, rig, time }: Stage<WorldHandle>): void {

@@ -130,7 +130,7 @@ export class CelebrationPool {
     const age = this.clock.sub(start);
     const live = step(0, start).mul(step(0, age)).mul(step(age, life));
     const t = clamp(age.div(max(life, 0.0001)), 0, 1);
-    const p = attribute<'vec3'>('aPosition', 'vec3').add(dir.xyz.mul(scale.mul(pow(t.oneMinus(), 2.4).oneMinus())));
+    const p = attribute<'vec3'>('aPosition', 'vec3').add(dir.xyz.mul(scale.mul(pow(max(t.oneMinus(), 0.0001), 2.4).oneMinus())));
     this.pointsMaterial = new THREE.PointsNodeMaterial({
       transparent: true,
       depthWrite: false,

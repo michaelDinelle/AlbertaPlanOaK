@@ -149,7 +149,7 @@ export function buildSunShaft(opts: SunShaftOptions): SunShaftHandle {
     },
 
     flare(strength = 1) {
-      flareAmount = Math.max(flareAmount, strength);
+      flareAmount = Math.min(1, Math.max(flareAmount, Math.max(0, strength)));
       applyIntensity();
     },
 

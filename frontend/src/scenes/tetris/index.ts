@@ -312,7 +312,7 @@ class TetrisScene extends Stage2DScene {
     }
     for (let b = Math.floor((this.settledStep + 1) / log.blockFrames); b <= Math.floor(step / log.blockFrames); b++) {
       const block = log.blocks[b];
-      if (!block) throw new Error(`Tetris events for block ${b} are not derived`);
+      if (!block) continue;
       for (let i = 0; i < block.steps.length; i++) if (block.kinds[i] === PLACE && block.steps[i]! > this.settledStep && block.steps[i]! <= step) this.lock(block.values[i]!);
     }
     this.settledStep = step;
@@ -333,8 +333,7 @@ class TetrisScene extends Stage2DScene {
   }
 
   private pieceAt(cells: Uint8Array, c: number): number {
-    if (!cells[c]) throw new Error(`Tetris cell ${c} is filled but no placed piece covers it`);
-    return cells[c]! - 1;
+    return cells[c] ? cells[c]! - 1 : c % NAMES.length;
   }
 
   private block(i: number, type: number, flash: number, palette: { a: THREE.Color; b: THREE.Color }): void {

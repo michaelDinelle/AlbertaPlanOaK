@@ -214,12 +214,21 @@ class HomeostasisScene extends Stage2DScene {
     this.forager = this.batch(flat(AGENT, AGENT), 'aForager', art.material, IMAGES, 5);
 
     const disc = new THREE.CircleGeometry(0.11, 24).rotateX(-Math.PI / 2);
+    const hueProtos = HUES.map((hue) => light.emitter(disc, rgb(hue).mul(LIGHT)));
+    const cloneEmitter = (proto: THREE.Mesh, geo: THREE.BufferGeometry): THREE.Mesh => {
+      const mesh = new THREE.Mesh(geo, proto.material);
+      mesh.layers.mask = proto.layers.mask;
+      return mesh;
+    };
     for (let slot = 0; slot < HOMEOSTASIS_SLOTS; slot++) {
       const copies: THREE.Mesh[] = [];
-      if (slot % HOMEOSTASIS_GROUP < this.perKind) for (let k = 0; k < 4; k++) copies.push(this.add(light.emitter(disc, rgb(HUES[homeostasisKind(slot) - 1]!).mul(LIGHT)), 0));
+      const proto = hueProtos[homeostasisKind(slot) - 1]!;
+      if (slot % HOMEOSTASIS_GROUP < this.perKind) for (let k = 0; k < 4; k++) copies.push(this.add(cloneEmitter(proto, disc), 0));
       this.itemLights.push(copies);
     }
-    for (let k = 0; k < 4; k++) this.bodyLights.push(this.add(light.emitter(new THREE.CircleGeometry(0.2, 32).rotateX(-Math.PI / 2), rgb(accent).mul(this.bodyGlow)), 0));
+    const bodyDisc = new THREE.CircleGeometry(0.2, 32).rotateX(-Math.PI / 2);
+    const bodyProto = light.emitter(bodyDisc, rgb(accent).mul(this.bodyGlow));
+    for (let k = 0; k < 4; k++) this.bodyLights.push(this.add(cloneEmitter(bodyProto, bodyDisc), 0));
 
     const top = BOTTOM + (BELOW + ABOVE) * DECADE + LINEAR, zero = BOTTOM + BELOW * DECADE;
     const specs: GaugeSpec[] = [

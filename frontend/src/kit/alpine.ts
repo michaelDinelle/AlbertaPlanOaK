@@ -36,39 +36,78 @@ export function alpineGroundGeometry(heightAt: (x: number, z: number) => number,
   return geometry;
 }
 
-export function spruce(world: WorldBuilder) {
-  const wood: THREE.BufferGeometry[] = [], needles: THREE.BufferGeometry[] = [];
-  const timber = (top: number, bottom: number, height: number, segments: number) => {
-    const geometry = new THREE.CylinderGeometry(top, bottom, height, segments);
-    wood.push(geometry);
-    return geometry;
-  };
-  timber(0.022, 0.16, 7.5, 9).translate(0, 3.75, 0);
-  for (let i = 0; i < 54; i++) {
-    const height = 0.9 + i / 54 * 6.5, angle = i * 2.3999632;
-    const length = (1 - (height - 0.9) / 7.2) * (1.2 + noise(i, 0) * 0.65);
-    if (i % 2 === 0) {
-      const direction = new THREE.Vector3(Math.cos(angle), -0.16, Math.sin(angle)).multiplyScalar(length);
-      timber(0.006, 0.032 * (1 - height / 8), direction.length(), 5)
-        .applyQuaternion(new THREE.Quaternion().setFromUnitVectors(THREE.Object3D.DEFAULT_UP, direction.clone().normalize()))
-        .translate(direction.x / 2, height + direction.y / 2, direction.z / 2);
-    }
-    for (const tilt of [-0.32, 0.45]) {
-      const spray = new THREE.PlaneGeometry(length * 1.15, length * 1.24, 1, 2);
-      const p = spray.getAttribute('position');
-      for (let j = 0; j < p.count; j++) {
-        const t = p.getY(j) / (length * 1.24) + 0.5;
-        p.setXYZ(j, p.getX(j), t * length, Math.sin(t * Math.PI) * length * 0.13);
-      }
-      spray.rotateX(-Math.PI / 2 + tilt).rotateY(-Math.PI / 2 - angle).translate(0, height, 0);
-      spray.computeVertexNormals();
-      needles.push(spray);
-    }
+interface CachedGeometryData {
+  attributes: Array<[string, Float32Array, number]>;
+  index: Uint16Array | Uint32Array | null;
+}
+
+function snapshotGeometry(g: THREE.BufferGeometry): CachedGeometryData {
+  const attributes: Array<[string, Float32Array, number]> = [];
+  for (const [name, attr] of Object.entries(g.attributes)) {
+    attributes.push([name, attr.array as Float32Array, attr.itemSize]);
   }
-  const trunk = world.own(mergeGeometries(wood)), foliage = world.own(mergeGeometries(needles));
-  for (const geometry of [...wood, ...needles]) geometry.dispose();
-  const coverage = world.own(new THREE.TextureLoader().load('/textures/alpine-spruce.webp'));
-  coverage.anisotropy = 4;
+  return { attributes, index: g.index ? (g.index.array as Uint16Array | Uint32Array) : null };
+}
+
+function hydrateGeometry(data: CachedGeometryData): THREE.BufferGeometry {
+  const g = new THREE.BufferGeometry();
+  for (const [name, array, itemSize] of data.attributes) {
+    g.setAttribute(name, new THREE.BufferAttribute(array, itemSize));
+  }
+  if (data.index) g.setIndex(new THREE.BufferAttribute(data.index, 1));
+  return g;
+}
+
+let cachedSpruce: { trunk: CachedGeometryData; foliage: CachedGeometryData } | null = null;
+let spruceTexture: THREE.Texture | null = null;
+
+function getSpruceTexture(): THREE.Texture {
+  if (!spruceTexture) {
+    spruceTexture = new THREE.TextureLoader().load('/textures/alpine-spruce.webp');
+    spruceTexture.anisotropy = 4;
+  }
+  return spruceTexture;
+}
+
+export function spruce(world: WorldBuilder) {
+  if (!cachedSpruce) {
+    const wood: THREE.BufferGeometry[] = [], needles: THREE.BufferGeometry[] = [];
+    const timber = (top: number, bottom: number, height: number, segments: number) => {
+      const geometry = new THREE.CylinderGeometry(top, bottom, height, segments);
+      wood.push(geometry);
+      return geometry;
+    };
+    timber(0.022, 0.16, 7.5, 9).translate(0, 3.75, 0);
+    for (let i = 0; i < 54; i++) {
+      const height = 0.9 + i / 54 * 6.5, angle = i * 2.3999632;
+      const length = (1 - (height - 0.9) / 7.2) * (1.2 + noise(i, 0) * 0.65);
+      if (i % 2 === 0) {
+        const direction = new THREE.Vector3(Math.cos(angle), -0.16, Math.sin(angle)).multiplyScalar(length);
+        timber(0.006, 0.032 * (1 - height / 8), direction.length(), 5)
+          .applyQuaternion(new THREE.Quaternion().setFromUnitVectors(THREE.Object3D.DEFAULT_UP, direction.clone().normalize()))
+          .translate(direction.x / 2, height + direction.y / 2, direction.z / 2);
+      }
+      for (const tilt of [-0.32, 0.45]) {
+        const spray = new THREE.PlaneGeometry(length * 1.15, length * 1.24, 1, 2);
+        const p = spray.getAttribute('position');
+        for (let j = 0; j < p.count; j++) {
+          const t = p.getY(j) / (length * 1.24) + 0.5;
+          p.setXYZ(j, p.getX(j), t * length, Math.sin(t * Math.PI) * length * 0.13);
+        }
+        spray.rotateX(-Math.PI / 2 + tilt).rotateY(-Math.PI / 2 - angle).translate(0, height, 0);
+        spray.computeVertexNormals();
+        needles.push(spray);
+      }
+    }
+    const mergedTrunk = mergeGeometries(wood), mergedFoliage = mergeGeometries(needles);
+    cachedSpruce = { trunk: snapshotGeometry(mergedTrunk), foliage: snapshotGeometry(mergedFoliage) };
+    mergedTrunk.dispose();
+    mergedFoliage.dispose();
+    for (const geometry of [...wood, ...needles]) geometry.dispose();
+  }
+  const trunk = world.own(hydrateGeometry(cachedSpruce.trunk));
+  const foliage = world.own(hydrateGeometry(cachedSpruce.foliage));
+  const coverage = getSpruceTexture();
   const bark = world.own(new THREE.MeshStandardNodeMaterial({ color: 0x746350, roughness: 1 }));
   const leaf = world.own(new THREE.MeshStandardNodeMaterial({ color: 0x527961, side: THREE.DoubleSide, alphaTest: 0.4, alphaToCoverage: true, roughness: 0.92 }));
   leaf.opacityNode = texture(coverage).a;

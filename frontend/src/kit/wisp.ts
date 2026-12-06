@@ -281,7 +281,7 @@ export class Wisp {
   }
 
   flare(strength = 1): void {
-    this.flareAmount = Math.max(this.flareAmount, strength);
+    this.flareAmount = Math.min(1, Math.max(this.flareAmount, Math.max(0, strength)));
   }
 
   place(x: number, lift: number): void {

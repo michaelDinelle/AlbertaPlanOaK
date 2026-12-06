@@ -17,8 +17,8 @@ function Head({ label, hint, keys }: { label: string; hint: string; keys: { tone
 const seriesFor = (rec: Recording, envId: string) =>
   cached(rec, `health/${envId}`, () => {
     const lanes = envLanes(rec.meta, envId).lanes;
-    const rates = windowedRates(rec, lanes, 1);
-    const alive = survival(rec, lanes);
+    const rates = windowedRates(rec, envId, lanes, 1);
+    const alive = survival(rec, envId, lanes);
     let peak = -Infinity;
     const fade = rates.iqm.map((v) => {
       if (v === null) return null;

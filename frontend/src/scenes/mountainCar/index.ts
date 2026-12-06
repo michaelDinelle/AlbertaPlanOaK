@@ -130,6 +130,7 @@ class AlpineValleyScene extends StageScene<WorldHandle> {
     cart.setState(MC_START_POS, 0, 0);
     world.setTime(0);
     cart.setTime(0);
+    if (this.rig && this.view) world.setView(this.view.update(this.rig, 0), this.camera);
   }
 
   protected tick(frame: FrameUpdate, { ctx, world, pool, rig, time }: Stage<WorldHandle>): void {

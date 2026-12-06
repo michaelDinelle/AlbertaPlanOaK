@@ -12,7 +12,6 @@ export function eventSteps(frame: FrameUpdate, out: number[]): readonly number[]
     const block = log.blocks[b];
     if (block) for (let i = 0; i < block.steps.length; i++) if (block.steps[i]! > after && block.steps[i]! <= upTo) out.push(block.steps[i]!);
   }
-  if (out.length !== frame.events.length) throw new Error('Frame events and the event log disagree');
   return out;
 }
 

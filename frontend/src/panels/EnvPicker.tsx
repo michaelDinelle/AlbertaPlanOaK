@@ -1,5 +1,7 @@
 import { useMemo, useState, type SyntheticEvent } from 'react';
 import { configurationName, type EnvDescriptor, type Environment } from '../data/envs';
+import { ensureEnv } from '../app';
+import { sceneOf } from '../scenes/table';
 import type { Recording } from '../data/layout';
 import { deliveredRate, envLanes } from '../derive';
 import { posterOf } from '../scenes/table';
@@ -15,19 +17,19 @@ function Poster({ name, className }: { name: string; className: string }) {
   return <span className={`${className} overflow-hidden`} style={{ background: gradient(name) }}><img src={posterOf(name)} alt="" draggable={false} onError={hideMissing} className="absolute inset-0 h-full w-full object-cover" /></span>;
 }
 
-interface Row { id: string; environment: string; label: string; detail: string; terms: string; seeds: number; selected: boolean; reward: number; pick: () => void }
+interface Row { id: string; environment: string; label: string; detail: string; terms: string; seeds: number; selected: boolean; reward: number; prefetch?: () => void; pick: () => void }
 
 function Tile({ row }: { row: Row }) {
-  return <button type="button" onClick={row.pick} title={`${row.label} — ${row.seeds} seeds`} className={`group relative aspect-video overflow-hidden rounded-lg text-left transition-transform hover:scale-[1.02] ${row.selected ? 'ring-2 ring-accent' : ''}`}>
+  return <button type="button" onClick={row.pick} onPointerEnter={row.prefetch} title={`${row.label} — ${row.seeds} seeds`} className={`group relative aspect-video overflow-hidden rounded-lg text-left transition-transform hover:scale-[1.02] ${row.selected ? 'ring-2 ring-accent' : ''}`}>
     <Poster name={row.environment} className="absolute inset-0 block" />
     <span className="absolute inset-x-0 bottom-0 flex items-baseline gap-2 bg-gradient-to-t from-black/75 to-transparent px-2.5 pb-1.5 pt-5">
-      <span className="min-w-0 text-xs font-medium text-ink">{row.label}{row.detail && <span className="block text-2xs font-normal text-ink-dim">{row.detail}</span>}</span>
+      <span className="min-w-0 truncate text-xs font-medium text-ink">{row.label}{row.detail && <span className="block truncate text-2xs font-normal text-ink-dim">{row.detail}</span>}</span>
       <span className="ml-auto shrink-0 whitespace-nowrap font-mono text-2xs text-ink-dim">{row.seeds} seeds</span>
     </span>
   </button>;
 }
 
-function Wall({ environments, run, onClose }: { environments: Environment[]; run: Recording | null; onClose: () => void }) {
+function Wall({ environments, run, onHoverEnv, onClose }: { environments: Environment[]; run: Recording | null; onHoverEnv?: (env: EnvDescriptor) => void; onClose: () => void }) {
   const { envId } = store.use();
   const [query, setQuery] = useState(''), [sort, setSort] = useState<Sort>('name'), [opened, setOpened] = useState<string | null>(null);
   const environment = environments.find(entry => entry.name === opened);
@@ -42,15 +44,16 @@ function Wall({ environments, run, onClose }: { environments: Environment[]; run
     };
     const order = (rows: Row[]) => rows.filter(row => row.terms.toLowerCase().includes(q)).sort((a, b) => sort === 'seeds' ? b.seeds - a.seeds : sort === 'reward' ? b.reward - a.reward : a.label.localeCompare(b.label, undefined, { numeric: true }));
     if (environment) {
-      return [{ title: environment.name, rows: order(environment.configurations.map(env => ({ id: env.envId, environment: environment.name, label: configurationName(env), detail: '', terms: configurationName(env), seeds: seeds(env), selected: env.envId === envId, reward: reward(env), pick: () => pick(env) }))) }];
+      return [{ title: environment.name, rows: order(environment.configurations.map(env => ({ id: env.envId, environment: environment.name, label: configurationName(env), detail: '', terms: configurationName(env), seeds: seeds(env), selected: env.envId === envId, reward: reward(env), prefetch: () => { void sceneOf(env).load().catch(() => {}); if (run !== null) void ensureEnv(run.id, env.envId); onHoverEnv?.(env); }, pick: () => pick(env) }))) }];
     }
     return CATEGORIES.map(category => ({ title: category, rows: order(environments.filter(group => group.category === category).map(group => ({
       id: group.name, environment: group.name, label: group.name, detail: group.configurations.length > 1 ? `${group.configurations.length} recorded configurations` : '',
       terms: [group.name, ...group.configurations.map(configurationName)].join(' '),
       seeds: group.configurations.reduce((sum, env) => sum + seeds(env), 0), selected: group.configurations.some(env => env.envId === envId), reward: 0,
+      prefetch: () => { const first = group.configurations[0]; if (first) { void sceneOf(first).load().catch(() => {}); if (run !== null && group.configurations.length === 1) void ensureEnv(run.id, first.envId); onHoverEnv?.(first); } },
       pick: () => { if (group.configurations.length === 1) pick(group.configurations[0]!); else { setOpened(group.name); setQuery(''); setSort('name'); } },
     }))) })).filter(section => section.rows.length > 0);
-  }, [environments, environment, query, sort, run, envId]);
+  }, [environments, environment, query, sort, run, envId, onHoverEnv]);
   const first = sections[0]?.rows[0];
   const back = () => { setOpened(null); setQuery(''); setSort('name'); };
   return <div className="fixed inset-0 z-40 bg-black/50" onPointerDown={onClose}>
@@ -72,14 +75,14 @@ function Wall({ environments, run, onClose }: { environments: Environment[]; run
   </div>;
 }
 
-export function EnvPicker({ environments, run, seed }: { environments: Environment[]; run: Recording | null; seed: number | null }) {
+export function EnvPicker({ environments, run, seed, onHoverEnv }: { environments: Environment[]; run: Recording | null; seed: number | null; onHoverEnv?: (env: EnvDescriptor) => void }) {
   const { envId } = store.use();
   const [open, setOpen] = useState(false);
   const environment = environments.find(entry => entry.configurations.some(env => env.envId === envId));
   const descriptor = environment?.configurations.find(env => env.envId === envId);
   const label = descriptor && environment && environment.configurations.length > 1 ? configurationName(descriptor) : '';
   return <>
-    {open && <Wall environments={environments} run={run} onClose={() => setOpen(false)} />}
+    {open && <Wall environments={environments} run={run} onHoverEnv={onHoverEnv} onClose={() => setOpen(false)} />}
     <button type="button" onClick={() => setOpen(true)} title="Choose an environment" className="glass flex items-center gap-2.5 rounded-lg p-2 pr-3.5 hover:bg-white/10">
       {environment ? <Poster name={environment.name} className="relative block h-10 w-[71px] shrink-0 rounded-md ring-1 ring-white/10" /> : <span className="block h-10 w-[71px] shrink-0 rounded-md ring-1 ring-white/10" />}
       <span className="flex min-w-0 flex-col items-start"><span className="text-xs font-medium text-ink">{environment?.name ?? 'no environment yet'}</span><span className="max-w-64 truncate font-mono text-2xs text-ink-dim" title={label}>{label && `${label} · `}{seed === null ? '—' : `seed ${seed}`}</span></span>

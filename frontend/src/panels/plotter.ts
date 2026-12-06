@@ -33,6 +33,14 @@ export interface PlotMarks {
 const X_STEPS = [1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000, 250000, 500000, 1000000, 2000000, 5000000];
 
 const colors = new Map<string, string>();
+let cachedMonoFont: string | null = null;
+
+function resolveMono(el: Element): string {
+  if (cachedMonoFont === null) {
+    cachedMonoFont = getComputedStyle(el).getPropertyValue('--font-mono').trim() || 'monospace';
+  }
+  return cachedMonoFont;
+}
 
 export function resolveTone(el: Element, tone: string): string {
   const key = tone.startsWith('var(') ? tone.slice(4, -1).trim() : tone;
@@ -115,7 +123,7 @@ export function drawPlot(canvas: HTMLCanvasElement, spec: PlotSpec, marks: PlotM
   const toY = (v: number): number => y1 - ((v - min) / (max - min)) * (y1 - y0);
   const ink = resolveTone(canvas, '--color-ink-dim');
   const grid = resolveTone(canvas, '--color-line');
-  const mono = getComputedStyle(canvas).getPropertyValue('--font-mono').trim() || 'monospace';
+  const mono = resolveMono(canvas);
   ctx.font = `11px ${mono}`;
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'right';

@@ -1,113 +1,608 @@
-import { blockOf, frameOf, type Block } from '@sim/events';
-import { emptyStream, NO_EVENTS, SIM_EVENT_TYPES, type EnvDecoder, type EnvFrame, type EnvGeometry, type EventStream, type SimEvent } from '@sim/types';
 import type { EnvDescriptor } from '../data/envs';
+import type { Policy } from '../data/layout';
 import type { TapeHeader } from '../data/replay';
 import { sceneOf } from '../scenes/table';
-import type { Tick } from './recording';
-import type { TapeMessage, TapeRequest } from './tape.worker';
+import { blockOf, frameOf, type Block } from '../sim/events';
+import { emptyStream, NO_EVENTS, type EnvDecoder, type EnvFrame, type EnvGeometry, type EventStream, type SimEvent } from '../sim/types';
+import { tickAccumulator, type Tick } from './recording';
 
-export const WINDOW_BLOCKS = 32;
-const NOTIFY_MS = 250;
+export const WINDOW_BLOCKS = 4;
+const KEYFRAME_CACHE_MAX = 256;
+const INIT_CACHE_MAX = 512;
+const BLOCK_FRAMES = 256;
+const DEFAULT_KEY_STRIDE = 1000;
 
 export interface Tape {
-  environment: EnvDescriptor;
-  seed: number;
-  decoder: EnvDecoder;
-  geometry: EnvGeometry | null;
-  readonly frameCount: number;
+  readonly environment: EnvDescriptor;
+  readonly seed: number;
+  readonly decoder: EnvDecoder;
+  readonly geometry: EnvGeometry | null;
   readonly events: EventStream;
+  readonly frameCount: number;
   readonly ticks: Tick[];
   readonly error: Error | null;
-  hasFrame(i: number): boolean;
-  frameAt(i: number): EnvFrame;
-  eventsAt(i: number): readonly SimEvent[];
-  follow(i: number): void;
-  seek(i: number): void;
   onChange: () => void;
+  hasFrame(index: number): boolean;
+  frameAt(index: number): EnvFrame;
+  scrubFrame(step: number): EnvFrame | null;
+  eventsAt(step: number): SimEvent[];
+  follow(position: number): void;
+  seek(position: number, dragging?: boolean): void;
   drop(): void;
 }
 
-export function openTape(runId: string, lane: number, environment: EnvDescriptor, seed: number, horizon: number, hash: bigint): Tape {
-  const decoder = sceneOf(environment).decoder;
-  const worker = new Worker('/workers/tape.worker.js', { type: 'module' });
-  const blocks = new Map<number, Block>();
-  const events = emptyStream();
-  let header: TapeHeader | null = null, initial: EnvFrame | null = null, through = -1, cursor = 0;
-  let error: Error | null = null, ticks: Tick[] = [];
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  const post = (message: TapeRequest) => worker.postMessage(message);
-  const notify = (immediate = false) => {
-    if (immediate) { if (timer !== null) { clearTimeout(timer); timer = null; } tape.onChange(); return; }
-    if (timer === null) timer = setTimeout(() => { timer = null; tape.onChange(); }, NOTIFY_MS);
+export interface BundleRef {
+  runId: string;
+  lane: number;
+  key: string;
+  envId?: string;
+  policy?: Policy;
+  seed?: number;
+  horizon?: number;
+  expectedHash?: string;
+}
+
+interface InitEntry {
+  width: number;
+  controls: number;
+  header: TapeHeader;
+  initial: EnvFrame;
+  geometry: EnvGeometry;
+}
+
+interface KeyframeStore {
+  header: TapeHeader;
+  keyStride: number;
+  keyCount: number;
+  keyBlock: Block;
+  keyBytes: Uint8Array;
+  loadedKeys: number;
+  loadedSteps: number;
+  complete: boolean;
+  initial: EnvFrame;
+  geometry: EnvGeometry;
+}
+
+const initCache = new Map<string, InitEntry>();
+const keyframeCache = new Map<string, KeyframeStore>();
+const envById = new Map<string, EnvDescriptor>();
+
+export function bundleKey(envId: string, policy: Policy, seed: number, horizon: number): string {
+  return `${envId}:${policy}:${seed}:${horizon}`;
+}
+
+function initKey(envId: string, seed: number, horizon: number): string {
+  return `${envId}:${seed}:${horizon}`;
+}
+
+function putInit(key: string, entry: InitEntry): void {
+  if (initCache.has(key)) initCache.delete(key);
+  while (initCache.size >= INIT_CACHE_MAX) {
+    const oldest = initCache.keys().next().value;
+    if (oldest === undefined) break;
+    initCache.delete(oldest);
+  }
+  initCache.set(key, entry);
+}
+
+function putKeyframes(key: string, store: KeyframeStore): void {
+  if (keyframeCache.has(key)) keyframeCache.delete(key);
+  while (keyframeCache.size >= KEYFRAME_CACHE_MAX) {
+    const oldest = keyframeCache.keys().next().value;
+    if (oldest === undefined) break;
+    keyframeCache.delete(oldest);
+  }
+  keyframeCache.set(key, store);
+}
+
+let wasmModulePromise: Promise<WebAssembly.Module> | null = null;
+function getCompiledWasm(): Promise<WebAssembly.Module> {
+  wasmModulePromise ??= WebAssembly.compileStreaming(fetch('/oak.wasm', { cache: 'no-cache' })).catch(async () =>
+    WebAssembly.compile(await (await fetch('/oak.wasm', { cache: 'no-cache' })).arrayBuffer()),
+  );
+  return wasmModulePromise;
+}
+
+let decoderWorker: Worker | null = null;
+let nextOpId = 1;
+let nextProbeId = 1;
+let activeHandler: ((msg: any) => void) | null = null;
+const probeWaiters = new Map<number, (res: { width: number; controls: number; buffer: ArrayBuffer } | null) => void>();
+const inFlightProbes = new Map<string, Promise<EnvGeometry | null>>();
+
+function handlePrefetched(m: any): void {
+  const env = envById.get(m.envId);
+  if (!env) return;
+  const decoder = sceneOf(env).decoder;
+  const header: TapeHeader = {
+    descriptor: { environment: env, seed: m.seed, horizon: m.horizon, policy: m.policy, lane: m.lane, controls: m.controls },
+    offset: 0,
+    width: m.width,
+    frames: m.horizon + 1,
+    blockFrames: BLOCK_FRAMES,
   };
-  const blockIndex = (step: number): number => Math.floor(step / header!.blockFrames);
-  const evict = (): void => {
-    if (header === null) return;
-    const centre = blockIndex(cursor), gone: number[] = [];
-    for (const index of blocks.keys()) if (Math.abs(index - centre) > WINDOW_BLOCKS) { blocks.delete(index); gone.push(index); }
-    if (gone.length > 0) post({ type: 'forget', indices: gone });
-  };
-  const hasFrame = (i: number): boolean => {
-    const step = Math.floor(i);
-    return header !== null && step >= 0 && step < header.frames && (step === 0 && initial !== null || blocks.has(blockIndex(step))) && (!decoder.sequential || step <= through);
-  };
-  const frameAt = (i: number): EnvFrame => {
-    const step = Math.floor(i);
-    if (!hasFrame(step)) throw new Error(`Replay frame ${step} is not available`);
-    if (step === 0) return initial!;
-    return frameOf(blocks.get(blockIndex(step))!, step % header!.blockFrames, step, header!);
-  };
-  const tape: Tape = {
-    environment, seed, decoder, geometry: null,
-    get frameCount() { return Math.max(initial ? 1 : 0, through + 1); },
-    get events() { return events; }, get ticks() { return ticks; }, get error() { return error; },
-    hasFrame, frameAt,
-    eventsAt(i) {
-      if (!header || !hasFrame(i)) return NO_EVENTS;
-      const step = Math.floor(i), block = events.blocks[blockIndex(step)];
-      if (!block) return NO_EVENTS;
-      let lo = 0, hi = block.steps.length;
-      while (lo < hi) { const mid = (lo + hi) >>> 1; if (block.steps[mid]! < step) lo = mid + 1; else hi = mid; }
-      const out: SimEvent[] = [];
-      for (let at = lo; at < block.steps.length && block.steps[at] === step; at++) {
-        const type = SIM_EVENT_TYPES[block.kinds[at]!]!;
-        if (type === 'collection') out.push({ type, item: (['banana', 'onion', 'jellyBean', 'truffle'] as const)[block.values[at]!]!, reward: frameAt(step).reward as -1 | 0 | 1, x: block.cellX[at]!, y: block.cellY[at]! });
-        else if (type === 'cue' || type === 'place') out.push({ type, value: block.values[at]! });
-        else if (type === 'key') out.push({ type, index: block.values[at]! });
-        else if (type === 'door') out.push({ type, index: block.values[at]! & 0xffff, open: block.values[at]! >>> 16 !== 0 });
-        else out.push({ type });
-      }
-      return out;
-    },
-    follow(i) { cursor = Math.floor(i); },
-    seek(step) { cursor = Math.floor(step); evict(); post({ type: 'seek', step: cursor }); },
-    onChange: () => {},
-    drop() { worker.terminate(); if (timer !== null) clearTimeout(timer); blocks.clear(); events.blocks.length = 0; },
-  };
-  worker.onmessage = (event: MessageEvent<TapeMessage>) => {
-    const message = event.data;
-    try {
-      if (message.type === 'header') {
-        header = message.header; events.blockFrames = header.blockFrames;
-        initial = frameOf(blockOf(message.initial), 0, 0, header); through = Math.max(through, 0);
-        tape.geometry = decoder.geometry(header.descriptor, initial);
-        notify(true);
+  const keyBlock = blockOf(m.keysBuffer);
+  const initial = frameOf(keyBlock, 0, 0, header);
+  const geometry = decoder.geometry(header.descriptor, initial);
+  putInit(initKey(env.envId, m.seed, m.horizon), { width: m.width, controls: m.controls, header, initial, geometry });
+  putKeyframes(m.key, {
+    header,
+    keyStride: m.keyStride,
+    keyCount: m.keyCount,
+    keyBlock,
+    keyBytes: new Uint8Array(m.keysBuffer),
+    loadedKeys: m.keyCount,
+    loadedSteps: m.horizon,
+    complete: true,
+    initial,
+    geometry,
+  });
+}
+
+function ensureWorker(): Worker {
+  if (!decoderWorker) {
+    decoderWorker = new Worker('/workers/tape.worker.js', { type: 'module' });
+    decoderWorker.onmessage = (ev: MessageEvent) => {
+      if (ev.data?.type === 'probe_init_res') {
+        const waiter = probeWaiters.get(ev.data.reqId);
+        if (waiter) {
+          probeWaiters.delete(ev.data.reqId);
+          waiter(ev.data.ok ? { width: ev.data.width, controls: ev.data.controls, buffer: ev.data.buffer } : null);
+        }
         return;
       }
-      if (message.type === 'block') {
-        blocks.set(message.index, blockOf(message.data));
-        if (message.events) { events.blocks[message.index] = message.events; events.count += message.events.steps.length; }
-        through = Math.max(through, message.through);
-        evict();
-      } else if (message.type === 'events') {
-        events.blocks[message.index] = message.events; events.count += message.events.steps.length;
-        through = Math.max(through, message.through);
-      } else if (message.type === 'progress') { ticks = message.ticks; through = Math.max(through, message.through); }
-      else { error = new Error(message.message); notify(true); return; }
-    } catch (caught) { error = caught instanceof Error ? caught : new Error(String(caught)); worker.terminate(); notify(true); return; }
-    notify();
+      if (ev.data?.type === 'prefetched') {
+        handlePrefetched(ev.data);
+        return;
+      }
+      activeHandler?.(ev.data);
+    };
+    void getCompiledWasm().then((module) => {
+      decoderWorker?.postMessage({ type: 'init', module });
+    }).catch(() => {});
+  }
+  return decoderWorker;
+}
+
+void getCompiledWasm().catch(() => {});
+
+export function requestInitGeometry(environment: EnvDescriptor, seed: number, horizon: number): Promise<EnvGeometry | null> {
+  const iKey = initKey(environment.envId, seed, horizon);
+  const hit = initCache.get(iKey);
+  if (hit) return Promise.resolve(hit.geometry);
+  const existing = inFlightProbes.get(iKey);
+  if (existing) return existing;
+  const worker = ensureWorker();
+  const reqId = nextProbeId++;
+  const promise = new Promise<EnvGeometry | null>((resolve) => {
+    probeWaiters.set(reqId, (res) => {
+      if (!res) {
+        resolve(null);
+        return;
+      }
+      const decoder = sceneOf(environment).decoder;
+      const header: TapeHeader = {
+        descriptor: { environment, seed, horizon, policy: 'oak', lane: 0, controls: res.controls },
+        offset: 0,
+        width: res.width,
+        frames: horizon + 1,
+        blockFrames: BLOCK_FRAMES,
+      };
+      const initial = frameOf(blockOf(res.buffer), 0, 0, header);
+      const geometry = decoder.geometry(header.descriptor, initial);
+      putInit(iKey, { width: res.width, controls: res.controls, header, initial, geometry });
+      resolve(geometry);
+    });
+    worker.postMessage({ type: 'probe_init', reqId, envId: environment.envId, seed, horizon });
+  }).finally(() => {
+    if (inFlightProbes.get(iKey) === promise) inFlightProbes.delete(iKey);
+  });
+  inFlightProbes.set(iKey, promise);
+  return promise;
+}
+
+let prewarmEpoch = 0;
+let lastPrewarmAt = 0;
+let pendingPrewarmTimer = 0;
+let queuedPrewarmItems: readonly BundleRef[] = [];
+
+function flushServerPrewarm(): void {
+  pendingPrewarmTimer = 0;
+  const items = queuedPrewarmItems;
+  if (items.length === 0) return;
+  lastPrewarmAt = performance.now();
+  const epoch = ++prewarmEpoch;
+  void fetch('/api/prewarm', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ epoch, items: items.slice(0, 12).map((i) => ({ runId: i.runId, lane: i.lane })) }),
+  }).catch(() => {});
+}
+
+export function prewarmBundles(items: readonly BundleRef[]): void {
+  const worker = ensureWorker();
+  const missing = items.filter((item) => !keyframeCache.get(item.key)?.complete);
+  if (missing.length > 0) {
+    queuedPrewarmItems = missing;
+    const now = performance.now();
+    if (now - lastPrewarmAt >= 50) {
+      if (pendingPrewarmTimer) { clearTimeout(pendingPrewarmTimer); pendingPrewarmTimer = 0; }
+      flushServerPrewarm();
+    } else if (!pendingPrewarmTimer) {
+      pendingPrewarmTimer = window.setTimeout(flushServerPrewarm, 50);
+    }
+  }
+  const workerPrefetch = items
+    .filter((i) => i.envId && i.policy && i.seed !== undefined && i.horizon !== undefined && i.expectedHash)
+    .slice(0, 6)
+    .map((i) => ({
+      runId: i.runId,
+      lane: i.lane,
+      key: i.key,
+      envId: i.envId!,
+      policy: i.policy!,
+      seed: i.seed!,
+      horizon: i.horizon!,
+      expectedHash: i.expectedHash!,
+    }));
+  if (workerPrefetch.length > 0) {
+    worker.postMessage({ type: 'prefetch', items: workerPrefetch });
+  }
+}
+
+let boostTimer = 0;
+export function boostBundle(item: BundleRef, immediate = false): void {
+  const worker = ensureWorker();
+  if (keyframeCache.get(item.key)?.complete) return;
+  const fire = () => {
+    void fetch('/api/prewarm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [{ runId: item.runId, lane: item.lane }] }),
+    }).catch(() => {});
+    if (item.envId && item.policy && item.seed !== undefined && item.horizon !== undefined && item.expectedHash) {
+      worker.postMessage({
+        type: 'prefetch_front',
+        item: {
+          runId: item.runId,
+          lane: item.lane,
+          key: item.key,
+          envId: item.envId,
+          policy: item.policy,
+          seed: item.seed,
+          horizon: item.horizon,
+          expectedHash: item.expectedHash,
+        },
+      });
+    }
   };
-  worker.onerror = event => { error = new Error(event.message || 'Replay worker failed to load'); notify(true); };
-  post({ type: 'open', url: `/api/runs/${encodeURIComponent(runId)}/replay/${lane}`, envId: environment.envId, seed, horizon, hash: hash.toString() });
-  return tape;
+  if (boostTimer) { clearTimeout(boostTimer); boostTimer = 0; }
+  if (immediate) {
+    fire();
+    return;
+  }
+  boostTimer = window.setTimeout(() => {
+    boostTimer = 0;
+    fire();
+  }, 25);
+}
+
+export function openTape(
+  runId: string,
+  lane: number,
+  environment: EnvDescriptor,
+  seed: number,
+  horizon: number,
+  hash: bigint,
+  policy: Policy = 'oak',
+  initialStep = 0,
+): Tape {
+  envById.set(environment.envId, environment);
+  const worker = ensureWorker();
+  const opId = nextOpId++;
+  const key = bundleKey(environment.envId, policy, seed, horizon);
+  const iKey = initKey(environment.envId, seed, horizon);
+  const decoder = sceneOf(environment).decoder;
+
+  let header: TapeHeader | null = null;
+  let initial: EnvFrame | null = null;
+  let geometry: EnvGeometry | null = null;
+  let keyStore: KeyframeStore | null = null;
+  let loadedSteps = 0;
+  let error: Error | null = null;
+  let closed = false;
+  let stream: EventStream = emptyStream(BLOCK_FRAMES);
+  let accumulator: ReturnType<typeof tickAccumulator> | null = null;
+  let ticks: Tick[] = [];
+  let targetBlock = Math.floor(Math.max(0, initialStep) / BLOCK_FRAMES);
+  let exactStep = -1;
+  let exactFrame: EnvFrame | null = null;
+
+  const blocks = new Map<number, Block>();
+  const pending = new Set<number>();
+  let rafId = 0;
+
+  let handle: Tape;
+
+  const flushNotify = () => {
+    rafId = 0;
+    if (!closed) handle.onChange();
+  };
+
+  const notify = (immediate = false) => {
+    if (closed) return;
+    if (immediate) {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      flushNotify();
+      return;
+    }
+    if (!rafId) rafId = requestAnimationFrame(flushNotify);
+  };
+
+  const cachedKf = keyframeCache.get(key);
+  const cachedInit = initCache.get(iKey);
+  if (cachedKf) {
+    keyStore = cachedKf;
+    header = {
+      ...cachedKf.header,
+      descriptor: { ...cachedKf.header.descriptor, lane, policy },
+    };
+    initial = cachedKf.initial;
+    geometry = cachedKf.geometry;
+    loadedSteps = cachedKf.loadedSteps;
+    accumulator = tickAccumulator(header.frames);
+  } else if (cachedInit) {
+    header = {
+      ...cachedInit.header,
+      descriptor: { ...cachedInit.header.descriptor, lane, policy },
+    };
+    initial = cachedInit.initial;
+    geometry = cachedInit.geometry;
+    accumulator = tickAccumulator(header.frames);
+  }
+
+  const trim = (anchor: number) => {
+    const keepFrom = Math.max(0, anchor - 1);
+    const keepTo = keepFrom + WINDOW_BLOCKS + 4;
+    for (const block of blocks.keys()) {
+      if (block !== 0 && (block < keepFrom || block >= keepTo)) blocks.delete(block);
+    }
+  };
+
+  const want = (anchor: number) => {
+    if (!header) return;
+    const totalBlocks = Math.ceil(header.frames / header.blockFrames);
+    const from = Math.max(0, anchor);
+    const to = Math.min(totalBlocks, from + WINDOW_BLOCKS);
+    let runStart = -1;
+    for (let block = from; block <= to; block++) {
+      const endStep = Math.min(horizon, (block + 1) * header.blockFrames - 1);
+      const needed = block < to && endStep <= loadedSteps && !blocks.has(block) && !pending.has(block);
+      if (needed) {
+        pending.add(block);
+        if (runStart < 0) runStart = block;
+      } else if (runStart >= 0) {
+        worker.postMessage({ type: 'range', opId, startBlock: runStart, count: block - runStart });
+        runStart = -1;
+      }
+    }
+  };
+
+  const applyInitBuffer = (width: number, controls: number, buffer: ArrayBuffer) => {
+    const nextHeader: TapeHeader = {
+      descriptor: { environment, seed, horizon, policy, lane, controls },
+      offset: 0,
+      width,
+      frames: horizon + 1,
+      blockFrames: BLOCK_FRAMES,
+    };
+    const initBlock = blockOf(buffer);
+    const nextInitial = frameOf(initBlock, 0, 0, nextHeader);
+    const nextGeometry = decoder.geometry(nextHeader.descriptor, nextInitial);
+    putInit(iKey, { width, controls, header: nextHeader, initial: nextInitial, geometry: nextGeometry });
+    header = nextHeader;
+    initial = nextInitial;
+    geometry = nextGeometry;
+    accumulator ??= tickAccumulator(nextHeader.frames);
+  };
+
+  const handler = (m: any) => {
+    if (closed || m.opId !== opId) return;
+    if (m.type === 'init') {
+      if (!geometry) {
+        applyInitBuffer(m.width, m.controls, m.buffer);
+        notify(true);
+      }
+    } else if (m.type === 'meta') {
+      if (!geometry) applyInitBuffer(m.width, m.controls, m.buffer);
+      if (!keyStore || !keyStore.complete) {
+        const keyStride = m.keyStride || DEFAULT_KEY_STRIDE;
+        const keyCount = m.keyCount || Math.floor(horizon / keyStride) + 1;
+        const totalKeyBytes = keyCount * m.width * 4;
+        const arrBuf = new ArrayBuffer(totalKeyBytes);
+        const bytes = new Uint8Array(arrBuf);
+        bytes.set(new Uint8Array(m.buffer), 0);
+        const kb = blockOf(arrBuf);
+        const h: TapeHeader = header ?? {
+          descriptor: { environment, seed, horizon, policy, lane, controls: m.controls },
+          offset: 0,
+          width: m.width,
+          frames: horizon + 1,
+          blockFrames: BLOCK_FRAMES,
+        };
+        const initFrame = initial ?? frameOf(kb, 0, 0, h);
+        const geom = geometry ?? decoder.geometry(h.descriptor, initFrame);
+        keyStore = {
+          header: h,
+          keyStride,
+          keyCount,
+          keyBlock: kb,
+          keyBytes: bytes,
+          loadedKeys: 1,
+          loadedSteps: 0,
+          complete: false,
+          initial: initFrame,
+          geometry: geom,
+        };
+        putKeyframes(key, keyStore);
+      }
+      notify(true);
+    } else if (m.type === 'chunks') {
+      loadedSteps = Math.max(loadedSteps, m.loadedSteps);
+      if (keyStore) {
+        keyStore.loadedSteps = Math.max(keyStore.loadedSteps, m.loadedSteps);
+        if (m.count > 0 && m.buffer && m.buffer.byteLength > 0) {
+          const offset = m.firstKeyIdx * keyStore.header.width * 4;
+          if (offset + m.buffer.byteLength <= keyStore.keyBytes.byteLength) {
+            keyStore.keyBytes.set(new Uint8Array(m.buffer), offset);
+            keyStore.loadedKeys = Math.max(keyStore.loadedKeys, m.firstKeyIdx + m.count);
+          }
+        }
+      }
+      notify(false);
+    } else if (m.type === 'complete') {
+      loadedSteps = Math.max(loadedSteps, m.loadedSteps);
+      if (keyStore) {
+        keyStore.loadedSteps = Math.max(keyStore.loadedSteps, m.loadedSteps);
+        keyStore.complete = true;
+      }
+      notify(true);
+    } else if (m.type === 'exact') {
+      if (!header) return;
+      exactStep = m.step;
+      exactFrame = frameOf(blockOf(m.buffer), 0, m.step, header);
+      notify(true);
+    } else if (m.type === 'block') {
+      if (!header || !accumulator) return;
+      const block = blockOf(m.buffer);
+      blocks.set(m.blockIndex, block);
+      pending.delete(m.blockIndex);
+      if (!stream.blocks[m.blockIndex]) {
+        stream.blocks[m.blockIndex] = m.events;
+        stream.count += m.events.steps.length;
+        accumulator.add(m.events);
+        ticks = accumulator.ticks();
+      }
+      trim(targetBlock);
+      notify(true);
+    } else if (m.type === 'error') {
+      error = new Error(String(m.message));
+      notify(true);
+    }
+  };
+  activeHandler = handler;
+
+  worker.postMessage({
+    type: 'open',
+    opId,
+    key,
+    runId,
+    lane,
+    environment,
+    policy,
+    seed,
+    horizon,
+    expectedHash: hash.toString(16).padStart(16, '0'),
+    initialStep,
+    windowBlocks: WINDOW_BLOCKS,
+    needInit: geometry === null,
+  });
+
+  const keyframeFor = (step: number): EnvFrame | null => {
+    if (!header) return null;
+    if (step === 0) return initial;
+    if (!keyStore || keyStore.loadedKeys <= 0) return null;
+    if (step > keyStore.loadedSteps + keyStore.keyStride * 0.5) return null;
+    const idx = Math.max(0, Math.min(keyStore.loadedKeys - 1, Math.round(step / keyStore.keyStride)));
+    return frameOf(keyStore.keyBlock, idx, idx * keyStore.keyStride, header);
+  };
+
+  const hasFrame = (i: number): boolean => {
+    if (closed || !header) return false;
+    const step = Math.floor(i);
+    if (step === 0) return initial !== null;
+    if (exactFrame && exactStep === step) return true;
+    if (step < 0 || step > loadedSteps) return false;
+    const blockIndex = Math.floor(step / header.blockFrames);
+    const block = blocks.get(blockIndex);
+    if (!block) return false;
+    const row = step - blockIndex * header.blockFrames;
+    return row >= 0 && (row + 1) * header.width <= block.u32.length;
+  };
+
+  const frameAt = (i: number): EnvFrame => {
+    if (!header || !initial) throw new Error('Replay header is not ready');
+    const step = Math.max(0, Math.min(header.frames - 1, Math.floor(i)));
+    if (step === 0) return initial;
+    const blockIndex = Math.floor(step / header.blockFrames);
+    const block = blocks.get(blockIndex);
+    if (block) return frameOf(block, step - blockIndex * header.blockFrames, step, header);
+    if (exactFrame && exactStep === step) return exactFrame;
+    const kf = keyframeFor(step);
+    if (kf) return kf;
+    throw new Error(`Replay step ${step} is unavailable`);
+  };
+
+  const scrubFrame = (step: number): EnvFrame | null => {
+    if (!header) return null;
+    if (hasFrame(step)) return frameAt(step);
+    return keyframeFor(step);
+  };
+
+  handle = {
+    environment,
+    seed,
+    decoder,
+    get geometry() { return geometry; },
+    get events() { return stream; },
+    get frameCount() { return loadedSteps + 1; },
+    get ticks() { return ticks; },
+    get error() { return error; },
+    onChange: () => {},
+    hasFrame,
+    frameAt,
+    scrubFrame,
+    eventsAt: (step) => {
+      if (step <= 0 || !hasFrame(step) || !hasFrame(step - 1)) return NO_EVENTS;
+      return decoder.deriveEvents(frameAt(step - 1), frameAt(step));
+    },
+    follow(position) {
+      if (closed || !header) return;
+      const step = Math.max(0, Math.min(header.frames - 1, Math.floor(position)));
+      const anchor = Math.floor(step / header.blockFrames);
+      if (anchor !== targetBlock) {
+        targetBlock = anchor;
+        want(anchor);
+      }
+    },
+    seek(position, dragging = false) {
+      if (closed) return;
+      const step = Math.max(0, Math.min(horizon, Math.floor(position)));
+      targetBlock = Math.floor(step / BLOCK_FRAMES);
+      if (dragging) return;
+      if (!hasFrame(step)) {
+        pending.clear();
+        worker.postMessage({ type: 'exact', opId, step, startBlock: targetBlock, count: WINDOW_BLOCKS });
+      } else {
+        want(targetBlock);
+      }
+    },
+    drop() {
+      if (closed) return;
+      closed = true;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      blocks.clear();
+      pending.clear();
+      if (activeHandler === handler) activeHandler = null;
+      worker.postMessage({ type: 'cancel', opId });
+    },
+  };
+
+  return handle;
 }
