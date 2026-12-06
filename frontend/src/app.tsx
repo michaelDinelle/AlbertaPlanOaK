@@ -235,7 +235,6 @@ export function App() {
             if (firstSeed !== undefined) {
               const job = makeRef(bRec, nextEnv, s.policy, firstSeed);
               if (job) jobs.push(job);
-              stage.current?.prewarmScene(nextEnv, firstSeed, bRec.meta.steps);
             }
           }
         }

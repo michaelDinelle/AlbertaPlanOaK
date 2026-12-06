@@ -228,18 +228,19 @@ function scheduleYield(fn: () => void): void {
 function cancelRange(): void {
   rangeEpoch++;
   yieldCallback = null;
+  blockQueue.length = 0;
+  rangeRunning = false;
 }
 
 let rangeEpoch = 0;
+let rangeRunning = false;
 let currentOpId = 0;
 let currentSlot = -1;
 let currentHorizon = 0;
 let currentLoaded = 0;
 let currentHeader: TapeHeader | null = null;
 let currentDecoder: EnvDecoder | null = null;
-let pendingExactStep = -1;
-let pendingRangeStart = -1;
-let pendingRangeCount = 4;
+const blockQueue: number[] = [];
 
 interface ActivePrefetch {
   key: string;
@@ -279,62 +280,84 @@ function blockEndStep(blockIndex: number): number {
   return Math.min(currentHorizon, (blockIndex + 1) * BLOCK_FRAMES - 1);
 }
 
-function runRangeLoop(w: OakWasm, opId: number, startBlock: number, count: number): void {
-  cancelRange();
+function pumpBlocks(w: OakWasm, opId: number, immediateCount: number): void {
+  if (opId !== currentOpId || !currentHeader || !currentDecoder || currentSlot < 0) return;
   const epoch = rangeEpoch;
-  let offset = 0;
-  const step = () => {
-    if (epoch !== rangeEpoch || opId !== currentOpId || !currentHeader || !currentDecoder || currentSlot < 0) return;
-    if (offset >= count) return;
-    const blockIndex = startBlock + offset;
-    if (blockIndex * BLOCK_FRAMES > currentHorizon) return;
-    if (blockEndStep(blockIndex) > currentLoaded) {
-      pendingRangeStart = blockIndex;
-      pendingRangeCount = count - offset;
-      return;
+  const runOne = (): boolean => {
+    if (epoch !== rangeEpoch || opId !== currentOpId || !currentHeader || !currentDecoder || currentSlot < 0) {
+      rangeRunning = false;
+      return false;
     }
-    offset++;
+    let idx = -1;
+    for (let i = 0; i < blockQueue.length; i++) {
+      const bIdx = blockQueue[i]!;
+      if (bIdx * BLOCK_FRAMES > currentHorizon) {
+        blockQueue.splice(i, 1);
+        i--;
+        continue;
+      }
+      if (blockEndStep(bIdx) <= currentLoaded) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx < 0) {
+      rangeRunning = false;
+      return false;
+    }
+    const blockIndex = blockQueue.splice(idx, 1)[0]!;
     w.wasm_slot_select(currentSlot);
     const b = evalBlock(w, currentHeader, currentDecoder, blockIndex, currentHorizon);
-    if (!b) return;
-    self.postMessage(
-      { type: 'block', opId, blockIndex, from: b.from, count: b.count, buffer: b.buffer, events: b.events },
-      [b.buffer],
-    );
-    if (offset < count) scheduleYield(step);
+    if (b) {
+      self.postMessage(
+        { type: 'block', opId, blockIndex, from: b.from, count: b.count, buffer: b.buffer, events: b.events },
+        [b.buffer],
+      );
+    }
+    return blockQueue.some((cand) => cand * BLOCK_FRAMES <= currentHorizon && blockEndStep(cand) <= currentLoaded);
   };
-  scheduleYield(step);
+  const step = () => {
+    if (runOne()) {
+      scheduleYield(step);
+    } else {
+      rangeRunning = false;
+      if (!activeAbort && blockQueue.length === 0 && prefetchQueue.length > 0) void drainPrefetch(w);
+    }
+  };
+  if (immediateCount > 0) {
+    rangeRunning = true;
+    let more = false;
+    for (let k = 0; k < immediateCount; k++) {
+      more = runOne();
+      if (!more) break;
+    }
+    if (more) {
+      scheduleYield(step);
+    } else {
+      rangeRunning = false;
+      if (!activeAbort && blockQueue.length === 0 && prefetchQueue.length > 0) void drainPrefetch(w);
+    }
+    return;
+  }
+  if (!rangeRunning) {
+    rangeRunning = true;
+    scheduleYield(step);
+  }
 }
 
-function emitExact(w: OakWasm, opId: number, step: number): boolean {
-  if (!currentHeader || currentSlot < 0) return false;
-  const clamped = Math.max(0, Math.min(currentHorizon, Math.floor(step)));
-  if (clamped > currentLoaded) {
-    pendingExactStep = clamped;
-    return false;
+function queueBlocks(w: OakWasm, opId: number, blocks: readonly number[], replace: boolean, immediateCount: number): void {
+  if (replace) cancelRange();
+  for (const b of blocks) {
+    if (Number.isInteger(b) && b >= 0 && b * BLOCK_FRAMES <= currentHorizon && !blockQueue.includes(b)) {
+      blockQueue.push(b);
+    }
   }
-  w.wasm_slot_select(currentSlot);
-  const emitted = w.wasm_eval_range(clamped, 1);
-  if (emitted <= 0) return false;
-  const bytesCount = currentHeader.width * 4;
-  const buf = new Uint8Array(w.memory.buffer, w.wasm_eval_buf_ptr(), bytesCount).slice().buffer;
-  self.postMessage({ type: 'exact', opId, step: clamped, buffer: buf }, [buf]);
-  return true;
+  if (blockQueue.length > 0) pumpBlocks(w, opId, immediateCount);
 }
 
 function fulfillPending(w: OakWasm, opId: number): void {
   if (opId !== currentOpId || currentSlot < 0 || !currentHeader) return;
-  if (pendingExactStep >= 0 && currentLoaded >= pendingExactStep) {
-    const step = pendingExactStep;
-    pendingExactStep = -1;
-    emitExact(w, opId, step);
-  }
-  if (pendingRangeStart >= 0 && currentLoaded >= blockEndStep(pendingRangeStart)) {
-    const start = pendingRangeStart;
-    const count = pendingRangeCount;
-    pendingRangeStart = -1;
-    runRangeLoop(w, opId, start, count);
-  }
+  if (blockQueue.length > 0) pumpBlocks(w, opId, rangeRunning ? 0 : Math.min(2, blockQueue.length));
 }
 
 class ByteQueue {
@@ -507,7 +530,7 @@ async function drainPrefetch(w: OakWasm): Promise<void> {
   if (prefetchRunning) return;
   prefetchRunning = true;
   while (prefetchQueue.length > 0) {
-    if (activeAbort) break;
+    if (activeAbort || blockQueue.length > 0 || rangeRunning) break;
     const item = prefetchQueue.shift()!;
     if (slots.some(s => s && s.key === item.key && s.complete)) continue;
     const ctrl = new AbortController();
@@ -684,8 +707,6 @@ self.onmessage = async (event: MessageEvent) => {
   if (msg.type === 'cancel') {
     if (msg.opId === undefined || msg.opId === currentOpId) {
       cancelRange();
-      pendingExactStep = -1;
-      pendingRangeStart = -1;
       if (activeAbort) {
         activeAbort.abort();
         activeAbort = null;
@@ -729,7 +750,8 @@ self.onmessage = async (event: MessageEvent) => {
     const horizon: number = msg.horizon;
     const expectedHash = BigInt(`0x${msg.expectedHash}`);
     const initialStep: number = Math.max(0, Math.min(horizon, Math.floor(msg.initialStep ?? 0)));
-    const windowBlocks: number = msg.windowBlocks ?? 4;
+    const lookaheadBlocks: number = msg.windowBlocks ?? 8;
+    const historyBlocks: number = msg.historyBlocks ?? 12;
     const needInit: boolean = Boolean(msg.needInit);
 
     const promoteCandidate = activePrefetch && activePrefetch.key === key && activePrefetch.promotedOpId === 0 ? activePrefetch : null;
@@ -749,9 +771,14 @@ self.onmessage = async (event: MessageEvent) => {
     currentHeader = null;
     currentHorizon = horizon;
     currentDecoder = sceneOf(environment).decoder;
-    pendingExactStep = initialStep;
-    pendingRangeStart = Math.floor(initialStep / BLOCK_FRAMES);
-    pendingRangeCount = windowBlocks;
+    const anchorBlock = Math.floor(initialStep / BLOCK_FRAMES);
+    if (anchorBlock > 0) blockQueue.push(anchorBlock - 1);
+    blockQueue.push(anchorBlock);
+    for (let k = 1; k < lookaheadBlocks; k++) {
+      if ((anchorBlock + k) * BLOCK_FRAMES <= horizon) blockQueue.push(anchorBlock + k);
+    }
+    const histStart = Math.max(0, anchorBlock - historyBlocks);
+    for (let b = histStart; b <= anchorBlock - 2; b++) blockQueue.push(b);
 
     let mySlot = -1;
     let myCtrl: AbortController | null = null;
@@ -935,41 +962,20 @@ self.onmessage = async (event: MessageEvent) => {
     }
     return;
   }
-  if (msg.type === 'exact') {
+  if (msg.type === 'jump') {
     if (msg.opId !== currentOpId) return;
-    cancelRange();
     const w = await getWasm();
     if (msg.opId !== currentOpId) return;
-    const targetStep = Math.max(0, Math.min(currentHorizon, Math.floor(msg.step)));
-    if (targetStep <= currentLoaded && currentHeader && currentSlot >= 0) {
-      pendingExactStep = -1;
-      emitExact(w, currentOpId, targetStep);
-      if (typeof msg.startBlock === 'number' && typeof msg.count === 'number' && msg.count > 0) {
-        if (blockEndStep(msg.startBlock) <= currentLoaded) {
-          runRangeLoop(w, currentOpId, msg.startBlock, msg.count);
-        } else {
-          pendingRangeStart = msg.startBlock;
-          pendingRangeCount = msg.count;
-        }
-      }
-    } else {
-      pendingExactStep = targetStep;
-      if (typeof msg.startBlock === 'number' && typeof msg.count === 'number' && msg.count > 0) {
-        pendingRangeStart = msg.startBlock;
-        pendingRangeCount = msg.count;
-      }
-    }
+    const list: number[] = Array.isArray(msg.blocks) ? msg.blocks : [];
+    const immediateCount: number = typeof msg.immediateCount === 'number' ? msg.immediateCount : 2;
+    queueBlocks(w, currentOpId, list, true, immediateCount);
     return;
   }
   if (msg.type === 'range') {
     if (msg.opId !== currentOpId) return;
     const w = await getWasm();
     if (msg.opId !== currentOpId) return;
-    if (currentHeader && currentSlot >= 0 && blockEndStep(msg.startBlock) <= currentLoaded) {
-      runRangeLoop(w, currentOpId, msg.startBlock, msg.count);
-    } else {
-      pendingRangeStart = msg.startBlock;
-      pendingRangeCount = msg.count;
-    }
+    const list: number[] = Array.isArray(msg.blocks) ? msg.blocks : [];
+    queueBlocks(w, currentOpId, list, false, 0);
   }
 };

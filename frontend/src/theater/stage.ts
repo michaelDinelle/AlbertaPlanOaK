@@ -51,6 +51,7 @@ export const progressListeners = new Set<(progress: Progress) => void>();
 
 const MAX_CATCHUP_FRAMES = 12;
 const MAX_PIXEL_RATIO = 1.5;
+const GLASS_EVERY_FRAMES = 10;
 const SCENE_CACHE_MAX = 48;
 const LOADING_DEBOUNCE_MS = 80;
 
@@ -162,6 +163,7 @@ export function mountStage(container: HTMLElement): Stage {
   let buildingKey: string | null = null;
   let sizeDirty = true;
   let glassDirty = true;
+  let glassCountdown = 0;
   let dragging = false;
   let lastWall = 0;
   let lastIndex = -1;
@@ -182,6 +184,7 @@ export function mountStage(container: HTMLElement): Stage {
   let activeBuildCount = 0;
   let promotedKey: string | null = null;
   let prewarmRunning = false;
+  let prewarmEpoch = 0;
   let prewarmTimer: ReturnType<typeof setTimeout> | null = null;
   const events: SimEvent[] = [];
   const update: FrameUpdate = { state, prev: null, events, eventLog: EMPTY_EVENT_STREAM, dtReal: 0, scrubbed: true, position: 0, controlHz: 1, frameAt: () => { throw new Error('No replay frame selected'); }, poseAt: () => { throw new Error('No replay frame selected'); } };
@@ -279,7 +282,7 @@ export function mountStage(container: HTMLElement): Stage {
       } else {
         schedulePendingStatus('loading');
       }
-    } else if (!dragging && !recording.hasFrame(position) && recording.scrubFrame(position) === null) {
+    } else if (!dragging && !recording.hasFrame(position)) {
       if (debouncedStatus === 'buffering') {
         setStage({ status: 'buffering', note: null, totalSteps: target.horizon });
       } else {
@@ -399,11 +402,12 @@ export function mountStage(container: HTMLElement): Stage {
           return;
         }
         const item = prewarmQueue.shift()!;
+        const pEpoch = prewarmEpoch;
         const geometry = await requestInitGeometry(item.environment, item.seed, item.horizon);
-        if (!geometry || destroyed) continue;
+        if (!geometry || destroyed || pEpoch !== prewarmEpoch) continue;
         const key = cacheKeyFor(item.environment.envId, item.seed, geometry);
         if (sceneCache.has(key) || inFlightScenes.has(key)) continue;
-        const isCancelled = () => activeBuildCount > 0 && promotedKey !== key;
+        const isCancelled = () => (pEpoch !== prewarmEpoch || activeBuildCount > 0) && promotedKey !== key;
         const promise = compileModuleIntoCache(item.environment, item.seed, geometry, isCancelled)
           .catch(() => null)
           .finally(() => { if (inFlightScenes.get(key) === promise) inFlightScenes.delete(key); });
@@ -484,8 +488,15 @@ export function mountStage(container: HTMLElement): Stage {
       glassDirty = true;
     }
     const loadedSteps = Math.max(0, recording.frameCount - 1);
+    const updateGlass = () => {
+      if (glassDirty || --glassCountdown <= 0) {
+        glassDirty = false;
+        glassCountdown = GLASS_EVERY_FRAMES;
+        composer!.setGlass(glassRects(renderer.getPixelRatio()));
+      }
+    };
     if (!sceneMatchesTarget) {
-      if (glassDirty) { glassDirty = false; composer.setGlass(glassRects(renderer.getPixelRatio())); }
+      updateGlass();
       composer.render();
       frame.requestedStep = Math.floor(position);
       frame.loadedSteps = loadedSteps;
@@ -496,55 +507,80 @@ export function mountStage(container: HTMLElement): Stage {
     lastWall = now;
     const source = recording, controlHz = scene.controlHz;
     source.follow(position);
-    if (playing && hasPrevious && !awaitingFrame && !dragging && source.hasFrame(position)) {
-      position = Math.min(target.horizon, position + dt * speed * controlHz);
-      if (!source.hasFrame(position)) { source.seek(position, false); publish(); }
-      if (position === target.horizon) patch({ playing: false });
-    }
-    const hasExact = !dragging && source.hasFrame(position);
-    const preview = !hasExact ? source.scrubFrame(position) : null;
-    if (!hasExact && preview === null) {
-      awaitingFrame = true;
-      if (debouncedStatus !== 'buffering' && pendingStatus !== 'buffering') publish();
-      if (glassDirty) { glassDirty = false; composer.setGlass(glassRects(renderer.getPixelRatio())); }
-      composer.render();
-      frame.requestedStep = Math.floor(position);
-      frame.loadedSteps = loadedSteps;
-      for (const listener of frameListeners) listener(frame);
-      return;
-    }
-    if (debouncedStatus !== null || pendingStatus !== null) publish();
-    awaitingFrame = !hasExact && !dragging;
-    if (hasPrevious) {
-      previous.pose.set(state.pose);
-      previous.done = state.done;
-      previous.step = state.step;
-      previous.simTime = state.simTime;
-      previous.observations = state.observations; previous.reward = state.reward; previous.reset = state.reset;
-    }
-    if (hasExact) {
+    if (!dragging) {
+      const curStep = Math.floor(position);
+      const hasCurrent = source.hasFrame(curStep);
+      const hasNextOrEnd = curStep >= target.horizon || source.hasFrame(curStep + 1);
+      if (playing && hasPrevious && !awaitingFrame && hasCurrent && hasNextOrEnd) {
+        position = Math.min(target.horizon, position + dt * speed * controlHz);
+        if (!source.hasFrame(position)) {
+          source.seek(position, false);
+          publish();
+        }
+        if (position === target.horizon) patch({ playing: false });
+      }
+      if (!source.hasFrame(position)) {
+        awaitingFrame = true;
+        if (debouncedStatus !== 'buffering' && pendingStatus !== 'buffering') publish();
+        updateGlass();
+        composer.render();
+        frame.requestedStep = Math.floor(position);
+        frame.loadedSteps = loadedSteps;
+        for (const listener of frameListeners) listener(frame);
+        return;
+      }
+      if (debouncedStatus !== null || pendingStatus !== null) publish();
+      awaitingFrame = false;
+      seconds = position / controlHz;
+      if (hasPrevious) {
+        previous.pose.set(state.pose);
+        previous.done = state.done;
+        previous.step = state.step;
+        previous.simTime = state.simTime;
+        previous.observations = state.observations; previous.reward = state.reward; previous.reset = state.reset;
+      }
       sample(source, controlHz, position, scratchA, scratchB, state);
+      const index = Math.floor(position);
+      const sequential = hasPrevious && index >= lastIndex && index - lastIndex <= MAX_CATCHUP_FRAMES;
+      events.length = 0;
+      if (sequential) for (let i = lastIndex + 1; i <= index; i++) events.push(...source.eventsAt(i));
+      update.prev = hasPrevious ? previous : null;
+      update.eventLog = source.events;
+      update.dtReal = dt;
+      update.scrubbed = !sequential;
+      update.position = position;
+      update.controlHz = controlHz;
+      update.frameAt = (i) => { const step = Math.max(0, Math.min(target!.horizon, Math.floor(i))); return source.frameAt(source.hasFrame(step) ? step : index); };
+      update.poseAt = (i) => { source.decoder.decode(update.frameAt(i), scratchPose); return scratchPose; };
+      lastIndex = index;
+      hasPrevious = true;
     } else {
-      sampleFrame(source.decoder, controlHz, preview!, scratchA, state);
+      const preview = source.scrubFrame(position);
+      if (preview === null) {
+        updateGlass();
+        composer.render();
+        frame.requestedStep = Math.floor(position);
+        frame.loadedSteps = loadedSteps;
+        for (const listener of frameListeners) listener(frame);
+        return;
+      }
+      sampleFrame(source.decoder, controlHz, preview, scratchA, state);
+      seconds = state.simTime;
+      events.length = 0;
+      update.prev = null;
+      update.eventLog = source.events;
+      update.dtReal = dt;
+      update.scrubbed = true;
+      update.position = state.step;
+      update.controlHz = controlHz;
+      update.frameAt = (i) => { const step = Math.max(0, Math.min(target!.horizon, Math.floor(i))); return source.hasFrame(step) ? source.frameAt(step) : preview; };
+      update.poseAt = (i) => { source.decoder.decode(update.frameAt(i), scratchPose); return scratchPose; };
+      lastIndex = state.step;
+      hasPrevious = true;
     }
-    seconds = state.simTime;
-    const index = state.step;
-    const sequential = hasExact && hasPrevious && index >= lastIndex && index - lastIndex <= MAX_CATCHUP_FRAMES;
-    events.length = 0;
-    if (sequential) for (let i = lastIndex + 1; i <= index; i++) events.push(...source.eventsAt(i));
-    update.prev = hasPrevious ? previous : null;
-    update.eventLog = source.events;
-    update.dtReal = dt;
-    update.scrubbed = !sequential;
-    update.position = hasExact ? position : state.step;
-    update.controlHz = controlHz;
-    update.frameAt = (i) => { const step = Math.max(0, Math.min(target!.horizon, Math.floor(i))); return source.hasFrame(step) ? source.frameAt(step) : (preview ?? source.frameAt(index)); };
-    update.poseAt = (i) => { source.decoder.decode(update.frameAt(i), scratchPose); return scratchPose; };
-    lastIndex = index;
-    hasPrevious = true;
     scene.update(update);
     composer.setBloomPulse(celebrationPulse(scene.scene).bloom);
-    if (glassDirty) { glassDirty = false; composer.setGlass(glassRects(renderer.getPixelRatio())); }
+    updateGlass();
     composer.render();
     frame.step = state.step;
     frame.simTime = state.simTime;
@@ -557,6 +593,12 @@ export function mountStage(container: HTMLElement): Stage {
   return {
     setTarget(next) {
       if (target !== null && next !== null && target.runId === next.runId && target.policy === next.policy && target.lane === next.lane && target.hash === next.hash && recording?.error === null && broken === null) return;
+      prewarmEpoch++;
+      prewarmQueue.length = 0;
+      if (prewarmTimer !== null) {
+        clearTimeout(prewarmTimer);
+        prewarmTimer = null;
+      }
       const sameEnvironment = target?.environment.envId === next?.environment.envId;
       if (recording !== null) { recording.onChange = () => {}; recording.drop(); recording = null; }
       clearPendingStatus();
@@ -625,11 +667,9 @@ export function mountStage(container: HTMLElement): Stage {
     resetCamera: () => scene?.resetCamera(),
     prewarmScene(environment, seed, horizon) {
       if (destroyed) return;
-      const dupIdx = prewarmQueue.findIndex((q) => q.environment.envId === environment.envId && q.seed === seed);
-      if (dupIdx >= 0) prewarmQueue.splice(dupIdx, 1);
-      prewarmQueue.unshift({ environment, seed, horizon });
-      if (prewarmQueue.length > 3) prewarmQueue.length = 3;
-      schedulePrewarmPump(30);
+      prewarmQueue.length = 0;
+      prewarmQueue.push({ environment, seed, horizon });
+      schedulePrewarmPump(180);
     },
     destroy() {
       destroyed = true;

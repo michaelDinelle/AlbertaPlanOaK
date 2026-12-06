@@ -56,6 +56,7 @@ export function PlaybackBar({ stage, live }: { stage: RefObject<Stage | null>; l
   const meta = store.use((s) => s.stage);
   const [ticks, setTicks] = useState<Tick[]>([]);
   const scrubbing = useRef(false);
+  const releaseCleanup = useRef<(() => void) | null>(null);
   const lastReadoutAt = useRef(0);
   const lastMode = useRef('');
   const availRef = useRef<HTMLDivElement | null>(null);
@@ -123,8 +124,37 @@ export function PlaybackBar({ stage, live }: { stage: RefObject<Stage | null>; l
     };
     frameListeners.add(listen);
     progressListeners.add(onProgress);
-    return () => { frameListeners.delete(listen); progressListeners.delete(onProgress); };
+    return () => {
+      releaseCleanup.current?.();
+      releaseCleanup.current = null;
+      frameListeners.delete(listen);
+      progressListeners.delete(onProgress);
+    };
   }, []);
+
+  const endScrub = (): void => {
+    releaseCleanup.current?.();
+    releaseCleanup.current = null;
+    if (!scrubbing.current) return;
+    scrubbing.current = false;
+    if (inputRef.current !== null) {
+      stage.current?.seekStep(Number(inputRef.current.value), false);
+    }
+  };
+
+  const beginScrub = (): void => {
+    scrubbing.current = true;
+    releaseCleanup.current?.();
+    const finish = () => endScrub();
+    window.addEventListener('pointerup', finish, true);
+    window.addEventListener('pointercancel', finish, true);
+    window.addEventListener('blur', finish);
+    releaseCleanup.current = () => {
+      window.removeEventListener('pointerup', finish, true);
+      window.removeEventListener('pointercancel', finish, true);
+      window.removeEventListener('blur', finish);
+    };
+  };
 
   const idle = meta.status === 'empty' || meta.status === 'error';
   const jump = 20;
@@ -167,9 +197,12 @@ export function PlaybackBar({ stage, live }: { stage: RefObject<Stage | null>; l
           disabled={idle}
           aria-label="Drag anywhere in the run"
           className="absolute inset-0 w-full cursor-pointer appearance-none bg-transparent"
-          onPointerDown={() => { scrubbing.current = true; }}
-          onPointerUp={(event) => { scrubbing.current = false; stage.current?.seekStep(Number(event.currentTarget.value), false); }}
-          onPointerCancel={(event) => { scrubbing.current = false; stage.current?.seekStep(Number(event.currentTarget.value), false); }}
+          onPointerDown={beginScrub}
+          onPointerUp={endScrub}
+          onPointerCancel={endScrub}
+          onChange={(event) => {
+            if (!scrubbing.current) stage.current?.seekStep(Number(event.currentTarget.value), false);
+          }}
           onInput={(event) => stage.current?.seekStep(Number(event.currentTarget.value), scrubbing.current)}
         />
       </div>
