@@ -196,6 +196,7 @@ interface StreamJob {
   started: boolean;
   done: boolean;
   aborted: boolean;
+  error: Error | null;
   chunks: Uint8Array[];
   totalBytes: number;
   socket: { end(): void; terminate(): void } | null;
@@ -240,6 +241,7 @@ function startStreamJob(root: string, lane: number, m: Meta, prio: 0 | 1, epoch:
     started: false,
     done: false,
     aborted: false,
+    error: null,
     chunks: [],
     totalBytes: 0,
     socket: null,
@@ -287,6 +289,7 @@ function startStreamJob(root: string, lane: number, m: Meta, prio: 0 | 1, epoch:
             job.done = true;
             if (!hasValidFooter(job.chunks, job.totalBytes)) {
               const err = new Error(`Incomplete or invalid bundle stream for ${envId} lane ${lane}`);
+              job.error = err;
               for (const listener of job.listeners) listener.fail(err);
               job.listeners.clear();
               return;
@@ -306,6 +309,7 @@ function startStreamJob(root: string, lane: number, m: Meta, prio: 0 | 1, epoch:
             if (job.aborted || job.done) return;
             job.done = true;
             const e = err instanceof Error ? err : new Error(String(err));
+            job.error = e;
             for (const listener of job.listeners) listener.fail(e);
             job.listeners.clear();
           },
@@ -321,6 +325,7 @@ function startStreamJob(root: string, lane: number, m: Meta, prio: 0 | 1, epoch:
       if (!job.aborted && !job.done) {
         job.done = true;
         const e = err instanceof Error ? err : new Error(String(err));
+        job.error = e;
         for (const listener of job.listeners) listener.fail(e);
         job.listeners.clear();
       }
@@ -335,6 +340,10 @@ function attachStreamResponse(job: StreamJob): Response {
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
       for (const c of job.chunks) controller.enqueue(c);
+      if (job.error) {
+        controller.error(job.error);
+        return;
+      }
       if (job.done) {
         controller.close();
         return;
@@ -720,7 +729,12 @@ const server = Bun.serve({
       res.headers.set('ETag', etag);
       return res;
     },
-    '/workers/:name': async req => { const file = await workerFile(req.params.name); return file ? new Response(file) : new Response('Unknown worker', { status: 404 }); },
+    '/workers/:name': async req => {
+      const file = await workerFile(req.params.name);
+      return file
+        ? new Response(file, { headers: { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' } })
+        : new Response('Unknown worker', { status: 404 });
+    },
     '/posters/*': async req => publicFile(req).catch(error => { if (error instanceof HttpError && error.status === 404) return new Response(null, { status: 204 }); throw error; }),
     '/api/posters/:name': { POST: async req => { await Bun.write(join(PUBLIC, 'posters', `${req.params.name.replace(/[^\w-]/g, '')}.webp`), await req.arrayBuffer()); return new Response(null, { status: 204 }); } },
     '/terrain/*': req => publicFile(req, 'public, max-age=31536000, immutable'),

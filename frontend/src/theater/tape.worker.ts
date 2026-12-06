@@ -4,6 +4,7 @@ import type { TapeHeader } from '../data/replay';
 import { sceneOf } from '../scenes/table';
 import { blockOf, deriveBlock, frameOf } from '../sim/events';
 import type { EnvDecoder, EventBlock } from '../sim/types';
+import { tickAccumulator } from './recording';
 
 declare var self: Worker;
 
@@ -23,6 +24,8 @@ interface OakWasm {
   wasm_slot_loaded(slot: number): number;
   wasm_eval_range(startStep: number, count: number): number;
   wasm_eval_buf_ptr(): number;
+  wasm_scan_range(slot: number, startStep: number, count: number): number;
+  wasm_scan_buf_ptr(): number;
   wasm_width(): number;
   wasm_controls(): number;
 }
@@ -53,6 +56,10 @@ interface PrefetchItem {
 }
 
 const BLOCK_FRAMES = 256;
+const LOOKAHEAD_BLOCKS = 8;
+const HISTORY_BLOCKS = 12;
+const SCAN_SLICE_MS = 4;
+const SCAN_FLUSH_MS = 150;
 const HEADER_BYTES = 80;
 const CHUNK_HEADER_BYTES = 16;
 const FOOTER_BYTES = 16;
@@ -63,6 +70,7 @@ const MAX_SLOTS = 8;
 const WASM_SLOT_BUDGET = 200 * 1024 * 1024;
 
 let wasmPromise: Promise<OakWasm> | null = null;
+let wasmInstance: OakWasm | null = null;
 let compiledModule: WebAssembly.Module | null = null;
 let sharedPromise: Promise<void> | null = null;
 let sharedReady = false;
@@ -92,6 +100,7 @@ function resolveEnvNumId(w: OakWasm, envId: string): number {
 }
 
 async function getWasm(): Promise<OakWasm> {
+  if (wasmInstance) return wasmInstance;
   if (wasmPromise) return wasmPromise;
   wasmPromise = (async () => {
     const mod = compiledModule ?? await WebAssembly.compileStreaming(fetch('/oak.wasm', { cache: 'no-cache' })).catch(async () => WebAssembly.compile(await (await fetch('/oak.wasm', { cache: 'no-cache' })).arrayBuffer()));
@@ -105,6 +114,7 @@ async function getWasm(): Promise<OakWasm> {
       },
     });
     const w = inst.exports as unknown as OakWasm;
+    wasmInstance = w;
     startSharedLoad(w);
     return w;
   })();
@@ -212,56 +222,191 @@ function evalBlock(w: OakWasm, header: TapeHeader, decoder: EnvDecoder, blockInd
   return { from, count, buffer: blockBuf, events };
 }
 
-let yieldCallback: (() => void) | null = null;
-const channel = new MessageChannel();
-channel.port1.onmessage = () => {
-  const fn = yieldCallback;
-  yieldCallback = null;
-  fn?.();
-};
-
-function scheduleYield(fn: () => void): void {
-  yieldCallback = fn;
-  channel.port2.postMessage(null);
+function scanBlockEvents(w: OakWasm, slot: number, header: TapeHeader, decoder: EnvDecoder, blockIndex: number, maxStep: number): EventBlock | null {
+  const from = blockIndex * BLOCK_FRAMES;
+  if (from > maxStep) return null;
+  const count = Math.min(BLOCK_FRAMES, maxStep + 1 - from);
+  const startStep = from > 0 ? from - 1 : 0;
+  const need = from > 0 ? count + 1 : count;
+  const emitted = w.wasm_scan_range(slot, startStep, need);
+  if (emitted < need) return null;
+  const strideWords = header.width;
+  const scanBase = w.wasm_scan_buf_ptr();
+  const mem = w.memory.buffer;
+  if (from > 0) {
+    const prevBlock = { u32: new Uint32Array(mem, scanBase, strideWords), f32: new Float32Array(mem, scanBase, strideWords) };
+    const prev = frameOf(prevBlock, 0, from - 1, header);
+    const curOff = scanBase + strideWords * 4;
+    const curBlock = { u32: new Uint32Array(mem, curOff, count * strideWords), f32: new Float32Array(mem, curOff, count * strideWords) };
+    return deriveBlock(curBlock, from, header, decoder, prev);
+  }
+  const curBlock = { u32: new Uint32Array(mem, scanBase, count * strideWords), f32: new Float32Array(mem, scanBase, count * strideWords) };
+  return deriveBlock(curBlock, from, header, decoder, null);
 }
 
-function cancelRange(): void {
-  rangeEpoch++;
-  yieldCallback = null;
-  blockQueue.length = 0;
-  rangeRunning = false;
-}
-
-let rangeEpoch = 0;
-let rangeRunning = false;
 let currentOpId = 0;
 let currentSlot = -1;
 let currentHorizon = 0;
 let currentLoaded = 0;
+let currentAnchor = 0;
 let currentHeader: TapeHeader | null = null;
 let currentDecoder: EnvDecoder | null = null;
-const blockQueue: number[] = [];
+const sentBlocks = new Set<number>();
 
-interface ActivePrefetch {
-  key: string;
-  slot: number;
-  ctrl: AbortController;
-  meta: { width: number; controls: number; keyStride: number; keyCount: number; horizon: number } | null;
-  keyBuf: Uint8Array | null;
-  loadedSteps: number;
-  loadedKeys: number;
-  promotedOpId: number;
-  environment: EnvDescriptor | null;
-  policy: Policy;
-  seed: number;
-  lane: number;
-}
+let scanEnabled = false;
+let scanCursor = 0;
+let scanTotalBlocks = 0;
+let scanLastFlush = 0;
+let scanAcc: ReturnType<typeof tickAccumulator> | null = null;
+const derivedBlocks = new Set<number>();
+let pendingEventBatch: Array<{ blockIndex: number; events: EventBlock }> = [];
 
 let activeAbort: AbortController | null = null;
 let prefetchAbort: AbortController | null = null;
-let activePrefetch: ActivePrefetch | null = null;
 let prefetchQueue: PrefetchItem[] = [];
 let prefetchRunning = false;
+let pumpScheduled = false;
+
+function blockEndStep(blockIndex: number): number {
+  return Math.min(currentHorizon, (blockIndex + 1) * BLOCK_FRAMES - 1);
+}
+
+function nextWantedBlock(): number {
+  if (currentSlot < 0 || !currentHeader || !currentDecoder) return -1;
+  const totalBlocks = Math.ceil((currentHorizon + 1) / BLOCK_FRAMES);
+  const anchor = Math.max(0, Math.min(totalBlocks - 1, currentAnchor));
+  const check = (b: number): boolean => b >= 0 && b < totalBlocks && !sentBlocks.has(b) && blockEndStep(b) <= currentLoaded;
+
+  if (anchor > 0 && check(anchor - 1)) return anchor - 1;
+  if (check(anchor)) return anchor;
+  const aheadEnd = Math.min(totalBlocks, anchor + LOOKAHEAD_BLOCKS);
+  for (let b = anchor + 1; b < aheadEnd; b++) {
+    if (check(b)) return b;
+  }
+  const histStart = Math.max(0, anchor - HISTORY_BLOCKS);
+  for (let b = histStart; b <= anchor - 2; b++) {
+    if (check(b)) return b;
+  }
+  return -1;
+}
+
+function hasScanWork(): boolean {
+  if (!scanEnabled || currentSlot < 0 || !currentHeader || !currentDecoder) return false;
+  while (scanCursor < scanTotalBlocks && derivedBlocks.has(scanCursor)) scanCursor++;
+  return scanCursor < scanTotalBlocks && blockEndStep(scanCursor) <= currentLoaded;
+}
+
+function flushScanBatch(opId: number, done: boolean): void {
+  if (!scanAcc) return;
+  if (pendingEventBatch.length === 0 && !done) return;
+  const batch = pendingEventBatch;
+  pendingEventBatch = [];
+  const transfer: Transferable[] = [];
+  for (const item of batch) {
+    transfer.push(item.events.steps.buffer, item.events.kinds.buffer, item.events.cellX.buffer, item.events.cellY.buffer, item.events.values.buffer);
+  }
+  self.postMessage({ type: 'events_batch', opId, blocks: batch, ticks: scanAcc.ticks(), done }, transfer);
+  scanLastFlush = performance.now();
+}
+
+function emitOneBlock(w: OakWasm): boolean {
+  if (currentSlot < 0 || !currentHeader || !currentDecoder) return false;
+  const opId = currentOpId;
+  const blockIndex = nextWantedBlock();
+  if (blockIndex < 0) return false;
+  try {
+    w.wasm_slot_select(currentSlot);
+    const b = evalBlock(w, currentHeader, currentDecoder, blockIndex, currentHorizon);
+    if (!b) return false;
+    sentBlocks.add(blockIndex);
+    if (scanAcc && !derivedBlocks.has(blockIndex)) {
+      derivedBlocks.add(blockIndex);
+      scanAcc.add(b.events);
+    }
+    self.postMessage(
+      { type: 'block', opId, blockIndex, from: b.from, count: b.count, buffer: b.buffer, events: b.events },
+      [b.buffer],
+    );
+    return true;
+  } catch (error) {
+    if (opId === currentOpId) {
+      self.postMessage({ type: 'error', opId, message: error instanceof Error ? error.message : String(error) });
+    }
+    return false;
+  }
+}
+
+function runScanSlice(w: OakWasm): boolean {
+  if (!hasScanWork() || !currentHeader || !currentDecoder || !scanAcc) return false;
+  const opId = currentOpId;
+  const t0 = performance.now();
+  while (scanCursor < scanTotalBlocks && blockEndStep(scanCursor) <= currentLoaded) {
+    if (derivedBlocks.has(scanCursor)) {
+      scanCursor++;
+      continue;
+    }
+    const bIdx = scanCursor++;
+    const events = scanBlockEvents(w, currentSlot, currentHeader, currentDecoder, bIdx, currentHorizon);
+    if (!events) break;
+    derivedBlocks.add(bIdx);
+    scanAcc.add(events);
+    pendingEventBatch.push({ blockIndex: bIdx, events });
+    if (performance.now() - t0 >= SCAN_SLICE_MS) break;
+  }
+  while (scanCursor < scanTotalBlocks && derivedBlocks.has(scanCursor)) scanCursor++;
+  const finished = scanCursor >= scanTotalBlocks && currentLoaded >= currentHorizon;
+  if (finished) {
+    scanEnabled = false;
+    flushScanBatch(opId, true);
+    return false;
+  }
+  if (performance.now() - scanLastFlush >= SCAN_FLUSH_MS) {
+    flushScanBatch(opId, false);
+  }
+  return hasScanWork();
+}
+
+const channel = new MessageChannel();
+channel.port1.onmessage = () => {
+  pumpScheduled = false;
+  const w = wasmInstance;
+  if (!w) return;
+  try {
+    if (nextWantedBlock() >= 0) {
+      const needPair = currentAnchor > 0 && !sentBlocks.has(currentAnchor) && !sentBlocks.has(currentAnchor - 1) && blockEndStep(currentAnchor) <= currentLoaded;
+      if (needPair) {
+        emitOneBlock(w);
+        if (nextWantedBlock() === currentAnchor) emitOneBlock(w);
+      } else {
+        emitOneBlock(w);
+      }
+      if (nextWantedBlock() >= 0 || hasScanWork()) {
+        schedulePump();
+      } else if (!activeAbort && prefetchQueue.length > 0) {
+        void drainPrefetch(w);
+      }
+      return;
+    }
+    if (!activeAbort && prefetchQueue.length > 0 && !prefetchRunning) {
+      void drainPrefetch(w);
+    }
+    if (hasScanWork()) {
+      if (runScanSlice(w) || nextWantedBlock() >= 0) {
+        schedulePump();
+      }
+    }
+  } catch (error) {
+    if (currentOpId > 0) {
+      self.postMessage({ type: 'error', opId: currentOpId, message: error instanceof Error ? error.message : String(error) });
+    }
+  }
+};
+
+function schedulePump(): void {
+  if (pumpScheduled) return;
+  pumpScheduled = true;
+  channel.port2.postMessage(null);
+}
 
 function cancelPrefetch(): void {
   prefetchQueue = [];
@@ -269,95 +414,6 @@ function cancelPrefetch(): void {
     prefetchAbort.abort();
     prefetchAbort = null;
   }
-  if (activePrefetch && activePrefetch.promotedOpId === 0) {
-    activePrefetch.ctrl.abort();
-    activePrefetch = null;
-  }
-  prefetchRunning = false;
-}
-
-function blockEndStep(blockIndex: number): number {
-  return Math.min(currentHorizon, (blockIndex + 1) * BLOCK_FRAMES - 1);
-}
-
-function pumpBlocks(w: OakWasm, opId: number, immediateCount: number): void {
-  if (opId !== currentOpId || !currentHeader || !currentDecoder || currentSlot < 0) return;
-  const epoch = rangeEpoch;
-  const runOne = (): boolean => {
-    if (epoch !== rangeEpoch || opId !== currentOpId || !currentHeader || !currentDecoder || currentSlot < 0) {
-      rangeRunning = false;
-      return false;
-    }
-    let idx = -1;
-    for (let i = 0; i < blockQueue.length; i++) {
-      const bIdx = blockQueue[i]!;
-      if (bIdx * BLOCK_FRAMES > currentHorizon) {
-        blockQueue.splice(i, 1);
-        i--;
-        continue;
-      }
-      if (blockEndStep(bIdx) <= currentLoaded) {
-        idx = i;
-        break;
-      }
-    }
-    if (idx < 0) {
-      rangeRunning = false;
-      return false;
-    }
-    const blockIndex = blockQueue.splice(idx, 1)[0]!;
-    w.wasm_slot_select(currentSlot);
-    const b = evalBlock(w, currentHeader, currentDecoder, blockIndex, currentHorizon);
-    if (b) {
-      self.postMessage(
-        { type: 'block', opId, blockIndex, from: b.from, count: b.count, buffer: b.buffer, events: b.events },
-        [b.buffer],
-      );
-    }
-    return blockQueue.some((cand) => cand * BLOCK_FRAMES <= currentHorizon && blockEndStep(cand) <= currentLoaded);
-  };
-  const step = () => {
-    if (runOne()) {
-      scheduleYield(step);
-    } else {
-      rangeRunning = false;
-      if (!activeAbort && blockQueue.length === 0 && prefetchQueue.length > 0) void drainPrefetch(w);
-    }
-  };
-  if (immediateCount > 0) {
-    rangeRunning = true;
-    let more = false;
-    for (let k = 0; k < immediateCount; k++) {
-      more = runOne();
-      if (!more) break;
-    }
-    if (more) {
-      scheduleYield(step);
-    } else {
-      rangeRunning = false;
-      if (!activeAbort && blockQueue.length === 0 && prefetchQueue.length > 0) void drainPrefetch(w);
-    }
-    return;
-  }
-  if (!rangeRunning) {
-    rangeRunning = true;
-    scheduleYield(step);
-  }
-}
-
-function queueBlocks(w: OakWasm, opId: number, blocks: readonly number[], replace: boolean, immediateCount: number): void {
-  if (replace) cancelRange();
-  for (const b of blocks) {
-    if (Number.isInteger(b) && b >= 0 && b * BLOCK_FRAMES <= currentHorizon && !blockQueue.includes(b)) {
-      blockQueue.push(b);
-    }
-  }
-  if (blockQueue.length > 0) pumpBlocks(w, opId, immediateCount);
-}
-
-function fulfillPending(w: OakWasm, opId: number): void {
-  if (opId !== currentOpId || currentSlot < 0 || !currentHeader) return;
-  if (blockQueue.length > 0) pumpBlocks(w, opId, rangeRunning ? 0 : Math.min(2, blockQueue.length));
 }
 
 class ByteQueue {
@@ -529,146 +585,98 @@ async function streamBundleIntoSlot(
 async function drainPrefetch(w: OakWasm): Promise<void> {
   if (prefetchRunning) return;
   prefetchRunning = true;
-  while (prefetchQueue.length > 0) {
-    if (activeAbort || blockQueue.length > 0 || rangeRunning) break;
-    const item = prefetchQueue.shift()!;
-    if (slots.some(s => s && s.key === item.key && s.complete)) continue;
-    const ctrl = new AbortController();
-    prefetchAbort = ctrl;
-    const slot = allocSlot(w, currentSlot);
-    const ap: ActivePrefetch = {
-      key: item.key,
-      slot,
-      ctrl,
-      meta: null,
-      keyBuf: null,
-      loadedSteps: 0,
-      loadedKeys: 0,
-      promotedOpId: 0,
-      environment: null,
-      policy: item.policy,
-      seed: item.seed,
-      lane: item.lane,
-    };
-    activePrefetch = ap;
-    slots[slot] = {
-      slot,
-      key: item.key,
-      complete: false,
-      loadedSteps: 0,
-      bytes: 0,
-      lastUsed: ++lruClock,
-      width: 0,
-      controls: 0,
-      horizon: item.horizon,
-      keyStride: 1000,
-      keyCount: 0,
-    };
-    try {
-      await ensureSharedIfSlow(item.envId);
-      if (ctrl.signal.aborted) { freeSlot(w, slot); break; }
-      const url = `/api/runs/${encodeURIComponent(item.runId)}/replay/${item.lane}`;
-      const expected = BigInt(`0x${item.expectedHash}`);
-      const res = await streamBundleIntoSlot(
-        w,
-        slot,
-        url,
-        expected,
-        ctrl.signal,
-        () => {
-          if (ap.promotedOpId > 0 && ap.promotedOpId === currentOpId) w.wasm_slot_select(slot);
-          else if (currentSlot >= 0) w.wasm_slot_select(currentSlot);
-        },
-        (width, controls, keyStride, keyCount, horizon, initBuf) => {
-          ap.meta = { width, controls, keyStride, keyCount, horizon };
-          ap.keyBuf = new Uint8Array(keyCount * width * 4);
-          ap.keyBuf.set(new Uint8Array(initBuf), 0);
-          ap.loadedKeys = 1;
-          if (ap.promotedOpId > 0 && ap.promotedOpId === currentOpId && ap.environment) {
-            currentHorizon = horizon;
-            currentHeader = {
-              descriptor: { environment: ap.environment, seed: ap.seed, horizon, policy: ap.policy, lane: ap.lane, controls },
-              offset: 0,
-              width,
-              frames: horizon + 1,
-              blockFrames: BLOCK_FRAMES,
-            };
-            self.postMessage({ type: 'meta', opId: ap.promotedOpId, width, controls, keyStride, keyCount, horizon, buffer: initBuf }, [initBuf]);
-          }
-        },
-        (loadedSteps, firstKeyIdx, count, keysBuf) => {
-          ap.loadedSteps = loadedSteps;
-          if (ap.keyBuf && ap.meta && count > 0) {
-            ap.keyBuf.set(new Uint8Array(keysBuf), firstKeyIdx * ap.meta.width * 4);
-            ap.loadedKeys = Math.max(ap.loadedKeys, firstKeyIdx + count);
-          }
-          if (ap.promotedOpId > 0 && ap.promotedOpId === currentOpId) {
-            currentLoaded = loadedSteps;
-            self.postMessage(
-              { type: 'chunks', opId: ap.promotedOpId, loadedSteps, firstKeyIdx, count, buffer: keysBuf },
-              keysBuf.byteLength > 0 ? [keysBuf] : [],
-            );
-            fulfillPending(w, ap.promotedOpId);
-          }
-        },
-      );
-      if (activePrefetch === ap) activePrefetch = null;
-      if (prefetchAbort === ctrl) prefetchAbort = null;
-      if (ap.promotedOpId > 0 && activeAbort === ctrl) activeAbort = null;
-      const bytes = w.wasm_slot_bytes(slot);
-      slots[slot] = {
+  try {
+    while (prefetchQueue.length > 0) {
+      if (activeAbort || nextWantedBlock() >= 0) break;
+      const item = prefetchQueue.shift()!;
+      if (slots.some(s => s && s.key === item.key && s.complete)) continue;
+      const ctrl = new AbortController();
+      prefetchAbort = ctrl;
+      const slot = allocSlot(w, currentSlot);
+      const entry: SlotInfo = {
         slot,
         key: item.key,
-        complete: true,
-        loadedSteps: res.horizon,
-        bytes,
+        complete: false,
+        loadedSteps: 0,
+        bytes: 0,
         lastUsed: ++lruClock,
-        width: res.width,
-        controls: res.controls,
-        horizon: res.horizon,
-        keyStride: res.keyStride,
-        keyCount: res.keyCount,
+        width: 0,
+        controls: 0,
+        horizon: item.horizon,
+        keyStride: 1000,
+        keyCount: 0,
       };
-      enforceBudget(w, currentSlot, slot);
-      if (ap.promotedOpId > 0 && ap.promotedOpId === currentOpId) {
-        currentLoaded = res.horizon;
-        self.postMessage({ type: 'complete', opId: ap.promotedOpId, loadedSteps: res.horizon });
-        fulfillPending(w, ap.promotedOpId);
-      } else if (ap.keyBuf && ap.meta) {
-        const buf = ap.keyBuf.buffer as ArrayBuffer;
-        self.postMessage(
-          {
-            type: 'prefetched',
-            key: item.key,
-            envId: item.envId,
-            policy: item.policy,
-            seed: item.seed,
-            lane: item.lane,
-            horizon: res.horizon,
-            width: res.width,
-            controls: res.controls,
-            keyStride: res.keyStride,
-            keyCount: res.keyCount,
-            keysBuffer: buf,
+      slots[slot] = entry;
+      let keyBuf: Uint8Array | null = null;
+      let metaWidth = 0;
+      try {
+        await ensureSharedIfSlow(item.envId);
+        if (ctrl.signal.aborted) { if (slots[slot] === entry) freeSlot(w, slot); break; }
+        const url = `/api/runs/${encodeURIComponent(item.runId)}/replay/${item.lane}`;
+        const expected = BigInt(`0x${item.expectedHash}`);
+        const res = await streamBundleIntoSlot(
+          w,
+          slot,
+          url,
+          expected,
+          ctrl.signal,
+          () => { if (currentSlot >= 0) w.wasm_slot_select(currentSlot); },
+          (width, _controls, _keyStride, keyCount, _horizon, initBuf) => {
+            metaWidth = width;
+            keyBuf = new Uint8Array(keyCount * width * 4);
+            keyBuf.set(new Uint8Array(initBuf), 0);
           },
-          [buf],
+          (_loadedSteps, firstKeyIdx, count, keysBuf) => {
+            if (keyBuf && metaWidth > 0 && count > 0) {
+              keyBuf.set(new Uint8Array(keysBuf), firstKeyIdx * metaWidth * 4);
+            }
+          },
         );
-      }
-    } catch (error) {
-      if (activePrefetch === ap) activePrefetch = null;
-      if (prefetchAbort === ctrl) prefetchAbort = null;
-      if (ap.promotedOpId > 0 && activeAbort === ctrl) activeAbort = null;
-      freeSlot(w, slot);
-      if (ap.promotedOpId > 0 && ap.promotedOpId === currentOpId) {
-        if (currentSlot === slot) currentSlot = -1;
-        if (!(error instanceof DOMException && error.name === 'AbortError')) {
-          self.postMessage({ type: 'error', opId: ap.promotedOpId, message: error instanceof Error ? error.message : String(error) });
+        if (prefetchAbort === ctrl) prefetchAbort = null;
+        const bytes = w.wasm_slot_bytes(slot);
+        slots[slot] = {
+          slot,
+          key: item.key,
+          complete: true,
+          loadedSteps: res.horizon,
+          bytes,
+          lastUsed: ++lruClock,
+          width: res.width,
+          controls: res.controls,
+          horizon: res.horizon,
+          keyStride: res.keyStride,
+          keyCount: res.keyCount,
+        };
+        enforceBudget(w, currentSlot, slot);
+        if (keyBuf) {
+          const buf = (keyBuf as Uint8Array).buffer as ArrayBuffer;
+          self.postMessage(
+            {
+              type: 'prefetched',
+              key: item.key,
+              envId: item.envId,
+              policy: item.policy,
+              seed: item.seed,
+              lane: item.lane,
+              horizon: res.horizon,
+              width: res.width,
+              controls: res.controls,
+              keyStride: res.keyStride,
+              keyCount: res.keyCount,
+              keysBuffer: buf,
+            },
+            [buf],
+          );
         }
+      } catch {
+        if (prefetchAbort === ctrl) prefetchAbort = null;
+        if (slots[slot] === entry) freeSlot(w, slot);
+        if (ctrl.signal.aborted) break;
       }
-      if (ctrl.signal.aborted) break;
     }
+  } finally {
+    prefetchRunning = false;
   }
-  prefetchRunning = false;
 }
 
 self.onmessage = async (event: MessageEvent) => {
@@ -706,7 +714,14 @@ self.onmessage = async (event: MessageEvent) => {
   }
   if (msg.type === 'cancel') {
     if (msg.opId === undefined || msg.opId === currentOpId) {
-      cancelRange();
+      currentOpId = 0;
+      currentSlot = -1;
+      currentHeader = null;
+      sentBlocks.clear();
+      scanEnabled = false;
+      scanAcc = null;
+      derivedBlocks.clear();
+      pendingEventBatch = [];
       if (activeAbort) {
         activeAbort.abort();
         activeAbort = null;
@@ -716,30 +731,52 @@ self.onmessage = async (event: MessageEvent) => {
   }
   if (msg.type === 'prefetch') {
     const items: PrefetchItem[] = Array.isArray(msg.items) ? msg.items : [];
-    const activeKey = activePrefetch && activePrefetch.promotedOpId === 0 ? activePrefetch.key : null;
-    if (activeKey && !items.some(i => i.key === activeKey)) {
-      cancelPrefetch();
-    }
-    prefetchQueue = activeKey && items.some(i => i.key === activeKey) ? items.filter(i => i.key !== activeKey) : items;
-    if (!activeAbort && (prefetchQueue.length > 0)) {
+    prefetchQueue = items;
+    if (!activeAbort && nextWantedBlock() < 0 && prefetchQueue.length > 0) {
       const w = await getWasm();
-      if (!activeAbort) void drainPrefetch(w);
+      if (!activeAbort && nextWantedBlock() < 0) void drainPrefetch(w);
     }
     return;
   }
   if (msg.type === 'prefetch_front') {
     const item = msg.item as PrefetchItem | undefined;
     if (!item || slots.some(s => s && s.key === item.key && s.complete)) return;
-    if (activePrefetch && activePrefetch.key === item.key) return;
     prefetchQueue = [item, ...prefetchQueue.filter(i => i.key !== item.key)].slice(0, 6);
-    if (!activeAbort) {
+    if (!activeAbort && nextWantedBlock() < 0) {
       const w = await getWasm();
-      if (!activeAbort) void drainPrefetch(w);
+      if (!activeAbort && nextWantedBlock() < 0) void drainPrefetch(w);
+    }
+    return;
+  }
+  if (msg.type === 'evict') {
+    if (msg.opId !== currentOpId) return;
+    const list: number[] = Array.isArray(msg.blocks) ? msg.blocks : [];
+    for (const b of list) sentBlocks.delete(b);
+    return;
+  }
+  if (msg.type === 'focus') {
+    if (msg.opId !== currentOpId) return;
+    const anchor = Math.max(0, Math.floor(msg.anchor ?? 0));
+    currentAnchor = anchor;
+    if (msg.force) {
+      sentBlocks.delete(anchor);
+      if (anchor > 0) sentBlocks.delete(anchor - 1);
+    }
+    if (prefetchAbort && nextWantedBlock() >= 0) {
+      prefetchAbort.abort();
+      prefetchAbort = null;
+    }
+    if (wasmInstance && (nextWantedBlock() >= 0 || hasScanWork())) {
+      schedulePump();
     }
     return;
   }
   if (msg.type === 'open') {
-    cancelRange();
+    cancelPrefetch();
+    if (activeAbort) {
+      activeAbort.abort();
+      activeAbort = null;
+    }
     const opId: number = msg.opId;
     const key: string = msg.key;
     const runId: string = msg.runId;
@@ -750,20 +787,8 @@ self.onmessage = async (event: MessageEvent) => {
     const horizon: number = msg.horizon;
     const expectedHash = BigInt(`0x${msg.expectedHash}`);
     const initialStep: number = Math.max(0, Math.min(horizon, Math.floor(msg.initialStep ?? 0)));
-    const lookaheadBlocks: number = msg.windowBlocks ?? 8;
-    const historyBlocks: number = msg.historyBlocks ?? 12;
     const needInit: boolean = Boolean(msg.needInit);
-
-    const promoteCandidate = activePrefetch && activePrefetch.key === key && activePrefetch.promotedOpId === 0 ? activePrefetch : null;
-    if (promoteCandidate) {
-      prefetchQueue = [];
-    } else {
-      cancelPrefetch();
-    }
-    if (activeAbort) {
-      activeAbort.abort();
-      activeAbort = null;
-    }
+    const skipScan: boolean = Boolean(msg.skipScan);
 
     currentOpId = opId;
     currentSlot = -1;
@@ -771,16 +796,18 @@ self.onmessage = async (event: MessageEvent) => {
     currentHeader = null;
     currentHorizon = horizon;
     currentDecoder = sceneOf(environment).decoder;
-    const anchorBlock = Math.floor(initialStep / BLOCK_FRAMES);
-    if (anchorBlock > 0) blockQueue.push(anchorBlock - 1);
-    blockQueue.push(anchorBlock);
-    for (let k = 1; k < lookaheadBlocks; k++) {
-      if ((anchorBlock + k) * BLOCK_FRAMES <= horizon) blockQueue.push(anchorBlock + k);
-    }
-    const histStart = Math.max(0, anchorBlock - historyBlocks);
-    for (let b = histStart; b <= anchorBlock - 2; b++) blockQueue.push(b);
+    currentAnchor = Math.floor(initialStep / BLOCK_FRAMES);
+    sentBlocks.clear();
+    derivedBlocks.clear();
+    pendingEventBatch = [];
+    scanTotalBlocks = Math.ceil((horizon + 1) / BLOCK_FRAMES);
+    scanCursor = 0;
+    scanEnabled = !skipScan;
+    scanAcc = skipScan ? null : tickAccumulator(horizon + 1);
+    scanLastFlush = performance.now();
 
     let mySlot = -1;
+    let myEntry: SlotInfo | null = null;
     let myCtrl: AbortController | null = null;
     try {
       const w = await getWasm();
@@ -809,55 +836,7 @@ self.onmessage = async (event: MessageEvent) => {
           }
         }
         self.postMessage({ type: 'complete', opId, loadedSteps: warm.horizon });
-        fulfillPending(w, opId);
-        if (prefetchQueue.length > 0) void drainPrefetch(w);
-        return;
-      }
-
-      if (promoteCandidate && activePrefetch === promoteCandidate && !promoteCandidate.ctrl.signal.aborted) {
-        promoteCandidate.promotedOpId = opId;
-        promoteCandidate.environment = environment;
-        promoteCandidate.policy = policy;
-        promoteCandidate.seed = seed;
-        promoteCandidate.lane = lane;
-        if (prefetchAbort === promoteCandidate.ctrl) prefetchAbort = null;
-        activeAbort = promoteCandidate.ctrl;
-        currentSlot = promoteCandidate.slot;
-        currentLoaded = promoteCandidate.loadedSteps;
-        w.wasm_slot_select(promoteCandidate.slot);
-        if (promoteCandidate.meta && promoteCandidate.keyBuf) {
-          const pm = promoteCandidate.meta;
-          currentHorizon = pm.horizon;
-          currentHeader = {
-            descriptor: { environment, seed, horizon: pm.horizon, policy, lane, controls: pm.controls },
-            offset: 0,
-            width: pm.width,
-            frames: pm.horizon + 1,
-            blockFrames: BLOCK_FRAMES,
-          };
-          const rowBytes = pm.width * 4;
-          const initSlice = promoteCandidate.keyBuf.slice(0, rowBytes).buffer;
-          self.postMessage({ type: 'meta', opId, width: pm.width, controls: pm.controls, keyStride: pm.keyStride, keyCount: pm.keyCount, horizon: pm.horizon, buffer: initSlice }, [initSlice]);
-          if (promoteCandidate.loadedSteps > 0) {
-            const extraKeys = Math.max(0, promoteCandidate.loadedKeys - 1);
-            const keysSlice = extraKeys > 0 ? promoteCandidate.keyBuf.slice(rowBytes, (1 + extraKeys) * rowBytes).buffer : new ArrayBuffer(0);
-            self.postMessage(
-              { type: 'chunks', opId, loadedSteps: promoteCandidate.loadedSteps, firstKeyIdx: 1, count: extraKeys, buffer: keysSlice },
-              keysSlice.byteLength > 0 ? [keysSlice] : [],
-            );
-            fulfillPending(w, opId);
-          }
-        } else if (needInit) {
-          const envNum = resolveEnvNumId(w, environment.envId);
-          if (envNum >= 0) {
-            const width = w.wasm_init_frame(envNum, seed, horizon);
-            if (width > 0) {
-              const controls = w.wasm_controls();
-              const initBuf = new Uint8Array(w.memory.buffer, w.wasm_eval_buf_ptr(), width * 4).slice().buffer;
-              self.postMessage({ type: 'init', opId, width, controls, buffer: initBuf }, [initBuf]);
-            }
-          }
-        }
+        schedulePump();
         return;
       }
 
@@ -875,7 +854,7 @@ self.onmessage = async (event: MessageEvent) => {
 
       const slot = allocSlot(w, -1);
       mySlot = slot;
-      slots[slot] = {
+      myEntry = {
         slot,
         key,
         complete: false,
@@ -888,6 +867,7 @@ self.onmessage = async (event: MessageEvent) => {
         keyStride: 1000,
         keyCount: 0,
       };
+      slots[slot] = myEntry;
       currentSlot = slot;
       currentLoaded = 0;
       const ctrl = new AbortController();
@@ -905,6 +885,7 @@ self.onmessage = async (event: MessageEvent) => {
         (width, controls, keyStride, keyCount, hzn, initBuf) => {
           if (opId !== currentOpId) return;
           currentHorizon = hzn;
+          scanTotalBlocks = Math.ceil((hzn + 1) / BLOCK_FRAMES);
           currentHeader = {
             descriptor: { environment, seed, horizon: hzn, policy, lane, controls },
             offset: 0,
@@ -921,13 +902,13 @@ self.onmessage = async (event: MessageEvent) => {
             { type: 'chunks', opId, loadedSteps, firstKeyIdx, count, buffer: keysBuf },
             keysBuf.byteLength > 0 ? [keysBuf] : [],
           );
-          fulfillPending(w, opId);
+          if (nextWantedBlock() >= 0 || hasScanWork()) schedulePump();
         },
       );
 
       if (activeAbort === ctrl) activeAbort = null;
       if (opId !== currentOpId) {
-        freeSlot(w, slot);
+        if (slots[slot] === myEntry) freeSlot(w, slot);
         return;
       }
       const bytes = w.wasm_slot_bytes(slot);
@@ -947,35 +928,18 @@ self.onmessage = async (event: MessageEvent) => {
       currentLoaded = res.horizon;
       enforceBudget(w, slot, -1);
       self.postMessage({ type: 'complete', opId, loadedSteps: res.horizon });
-      fulfillPending(w, opId);
-      if (prefetchQueue.length > 0) void drainPrefetch(w);
+      if (nextWantedBlock() >= 0 || hasScanWork()) schedulePump();
+      else if (prefetchQueue.length > 0) void drainPrefetch(w);
     } catch (error) {
       if (activeAbort === myCtrl) activeAbort = null;
       if (mySlot >= 0) {
-        const w = await getWasm().catch(() => null);
-        if (w) freeSlot(w, mySlot);
+        const w = wasmInstance ?? await getWasm().catch(() => null);
+        if (w && slots[mySlot] === myEntry) freeSlot(w, mySlot);
         if (opId === currentOpId && currentSlot === mySlot) currentSlot = -1;
       }
       if (opId === currentOpId && !(error instanceof DOMException && error.name === 'AbortError')) {
         self.postMessage({ type: 'error', opId, message: error instanceof Error ? error.message : String(error) });
       }
     }
-    return;
-  }
-  if (msg.type === 'jump') {
-    if (msg.opId !== currentOpId) return;
-    const w = await getWasm();
-    if (msg.opId !== currentOpId) return;
-    const list: number[] = Array.isArray(msg.blocks) ? msg.blocks : [];
-    const immediateCount: number = typeof msg.immediateCount === 'number' ? msg.immediateCount : 2;
-    queueBlocks(w, currentOpId, list, true, immediateCount);
-    return;
-  }
-  if (msg.type === 'range') {
-    if (msg.opId !== currentOpId) return;
-    const w = await getWasm();
-    if (msg.opId !== currentOpId) return;
-    const list: number[] = Array.isArray(msg.blocks) ? msg.blocks : [];
-    queueBlocks(w, currentOpId, list, false, 0);
   }
 };

@@ -124,7 +124,18 @@ export function PlaybackBar({ stage, live }: { stage: RefObject<Stage | null>; l
     };
     frameListeners.add(listen);
     progressListeners.add(onProgress);
+    const input = inputRef.current;
+    const onNativeChange = () => {
+      releaseCleanup.current?.();
+      releaseCleanup.current = null;
+      scrubbing.current = false;
+      if (inputRef.current !== null) {
+        stage.current?.seekStep(Number(inputRef.current.value), false);
+      }
+    };
+    input?.addEventListener('change', onNativeChange);
     return () => {
+      input?.removeEventListener('change', onNativeChange);
       releaseCleanup.current?.();
       releaseCleanup.current = null;
       frameListeners.delete(listen);
@@ -148,10 +159,12 @@ export function PlaybackBar({ stage, live }: { stage: RefObject<Stage | null>; l
     const finish = () => endScrub();
     window.addEventListener('pointerup', finish, true);
     window.addEventListener('pointercancel', finish, true);
+    window.addEventListener('mouseup', finish, true);
     window.addEventListener('blur', finish);
     releaseCleanup.current = () => {
       window.removeEventListener('pointerup', finish, true);
       window.removeEventListener('pointercancel', finish, true);
+      window.removeEventListener('mouseup', finish, true);
       window.removeEventListener('blur', finish);
     };
   };
@@ -200,9 +213,6 @@ export function PlaybackBar({ stage, live }: { stage: RefObject<Stage | null>; l
           onPointerDown={beginScrub}
           onPointerUp={endScrub}
           onPointerCancel={endScrub}
-          onChange={(event) => {
-            if (!scrubbing.current) stage.current?.seekStep(Number(event.currentTarget.value), false);
-          }}
           onInput={(event) => stage.current?.seekStep(Number(event.currentTarget.value), scrubbing.current)}
         />
       </div>

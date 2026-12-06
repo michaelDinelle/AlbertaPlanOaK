@@ -7,12 +7,11 @@ import { emptyStream, NO_EVENTS, SIM_EVENT_TYPES, type EnvDecoder, type EnvFrame
 import { tickAccumulator, type Tick } from './recording';
 
 export const WINDOW_BLOCKS = 32;
-const LOOKAHEAD_BLOCKS = 8;
-const HISTORY_BLOCKS = 12;
 const KEEP_BEHIND_BLOCKS = 14;
 const KEEP_AHEAD_BLOCKS = 20;
 const KEYFRAME_CACHE_MAX = 256;
 const INIT_CACHE_MAX = 512;
+const EVENT_CACHE_MAX = 64;
 const BLOCK_FRAMES = 256;
 const DEFAULT_KEY_STRIDE = 1000;
 
@@ -32,6 +31,7 @@ export interface Tape {
   eventsAt(step: number): SimEvent[];
   follow(position: number): void;
   seek(position: number, dragging?: boolean): void;
+  nudge(position: number): void;
   drop(): void;
 }
 
@@ -67,8 +67,15 @@ interface KeyframeStore {
   geometry: EnvGeometry;
 }
 
+interface CachedEvents {
+  stream: EventStream;
+  ticks: Tick[];
+  complete: boolean;
+}
+
 const initCache = new Map<string, InitEntry>();
 const keyframeCache = new Map<string, KeyframeStore>();
+const eventCache = new Map<string, CachedEvents>();
 const envById = new Map<string, EnvDescriptor>();
 
 export function bundleKey(envId: string, policy: Policy, seed: number, horizon: number): string {
@@ -99,6 +106,16 @@ function putKeyframes(key: string, store: KeyframeStore): void {
   keyframeCache.set(key, store);
 }
 
+function putEvents(key: string, entry: CachedEvents): void {
+  if (eventCache.has(key)) eventCache.delete(key);
+  while (eventCache.size >= EVENT_CACHE_MAX) {
+    const oldest = eventCache.keys().next().value;
+    if (oldest === undefined) break;
+    eventCache.delete(oldest);
+  }
+  eventCache.set(key, entry);
+}
+
 let wasmModulePromise: Promise<WebAssembly.Module> | null = null;
 function getCompiledWasm(): Promise<WebAssembly.Module> {
   wasmModulePromise ??= WebAssembly.compileStreaming(fetch('/oak.wasm', { cache: 'no-cache' })).catch(async () =>
@@ -111,8 +128,10 @@ let decoderWorker: Worker | null = null;
 let nextOpId = 1;
 let nextProbeId = 1;
 let activeHandler: ((msg: any) => void) | null = null;
+let activeFail: ((err: Error) => void) | null = null;
 const probeWaiters = new Map<number, (res: { width: number; controls: number; buffer: ArrayBuffer } | null) => void>();
 const inFlightProbes = new Map<string, Promise<EnvGeometry | null>>();
+const workerBootStamp = Date.now();
 
 function handlePrefetched(m: any): void {
   const env = envById.get(m.envId);
@@ -143,9 +162,19 @@ function handlePrefetched(m: any): void {
   });
 }
 
+function resetWorker(reason: string): void {
+  if (decoderWorker) {
+    decoderWorker.terminate();
+    decoderWorker = null;
+  }
+  for (const [, waiter] of probeWaiters) waiter(null);
+  probeWaiters.clear();
+  activeFail?.(new Error(reason));
+}
+
 function ensureWorker(): Worker {
   if (!decoderWorker) {
-    decoderWorker = new Worker('/workers/tape.worker.js', { type: 'module' });
+    decoderWorker = new Worker(`/workers/tape.worker.js?b=${workerBootStamp}`, { type: 'module' });
     decoderWorker.onmessage = (ev: MessageEvent) => {
       if (ev.data?.type === 'probe_init_res') {
         const waiter = probeWaiters.get(ev.data.reqId);
@@ -160,6 +189,12 @@ function ensureWorker(): Worker {
         return;
       }
       activeHandler?.(ev.data);
+    };
+    decoderWorker.onerror = (ev: ErrorEvent) => {
+      resetWorker(ev.message || 'Replay worker crashed');
+    };
+    decoderWorker.onmessageerror = () => {
+      resetWorker('Replay worker message deserialization failed');
     };
     void getCompiledWasm().then((module) => {
       decoderWorker?.postMessage({ type: 'init', module });
@@ -312,16 +347,18 @@ export function openTape(
   let initial: EnvFrame | null = null;
   let geometry: EnvGeometry | null = null;
   let keyStore: KeyframeStore | null = null;
-  let loadedSteps = 0;
+  let workerLoadedSteps = 0;
   let error: Error | null = null;
   let closed = false;
-  let stream: EventStream = emptyStream(BLOCK_FRAMES);
+  const cachedEvents = eventCache.get(key);
+  let stream: EventStream = cachedEvents ? cachedEvents.stream : emptyStream(BLOCK_FRAMES);
   let accumulator: ReturnType<typeof tickAccumulator> | null = null;
-  let ticks: Tick[] = [];
+  let ticks: Tick[] = cachedEvents ? cachedEvents.ticks : [];
   let targetBlock = Math.floor(Math.max(0, initialStep) / BLOCK_FRAMES);
+  let lastForceAnchor = -1;
+  let lastForceAt = 0;
 
   const blocks = new Map<number, Block>();
-  const pending = new Set<number>();
   let rafId = 0;
 
   let handle: Tape;
@@ -354,7 +391,6 @@ export function openTape(
     };
     initial = cachedKf.initial;
     geometry = cachedKf.geometry;
-    loadedSteps = cachedKf.loadedSteps;
     accumulator = tickAccumulator(header.frames);
   } else if (cachedInit) {
     header = {
@@ -369,32 +405,15 @@ export function openTape(
   const trim = (anchor: number) => {
     const keepFrom = Math.max(0, anchor - KEEP_BEHIND_BLOCKS);
     const keepTo = anchor + KEEP_AHEAD_BLOCKS;
+    const evicted: number[] = [];
     for (const block of blocks.keys()) {
-      if (block !== 0 && (block < keepFrom || block >= keepTo)) blocks.delete(block);
-    }
-  };
-
-  const want = (anchor: number) => {
-    if (!header) return;
-    const totalBlocks = Math.ceil(header.frames / header.blockFrames);
-    const from = Math.max(0, anchor);
-    const to = Math.min(totalBlocks, from + LOOKAHEAD_BLOCKS);
-    const needed: number[] = [];
-    const consider = (b: number) => {
-      if (b < 0 || b >= totalBlocks || blocks.has(b) || pending.has(b)) return;
-      const endStep = Math.min(horizon, (b + 1) * header!.blockFrames - 1);
-      if (endStep <= loadedSteps) {
-        pending.add(b);
-        needed.push(b);
+      if (block !== 0 && (block < keepFrom || block >= keepTo)) {
+        blocks.delete(block);
+        evicted.push(block);
       }
-    };
-    if (from > 0) consider(from - 1);
-    consider(from);
-    for (let b = from + 1; b < to; b++) consider(b);
-    const histStart = Math.max(0, from - HISTORY_BLOCKS);
-    for (let b = histStart; b <= from - 2; b++) consider(b);
-    if (needed.length > 0) {
-      worker.postMessage({ type: 'range', opId, blocks: needed });
+    }
+    if (evicted.length > 0 && !closed && decoderWorker === worker) {
+      worker.postMessage({ type: 'evict', opId, blocks: evicted });
     }
   };
 
@@ -458,7 +477,7 @@ export function openTape(
       }
       notify(true);
     } else if (m.type === 'chunks') {
-      loadedSteps = Math.max(loadedSteps, m.loadedSteps);
+      workerLoadedSteps = Math.max(workerLoadedSteps, m.loadedSteps);
       if (keyStore) {
         keyStore.loadedSteps = Math.max(keyStore.loadedSteps, m.loadedSteps);
         if (m.count > 0 && m.buffer && m.buffer.byteLength > 0) {
@@ -469,26 +488,35 @@ export function openTape(
           }
         }
       }
-      want(targetBlock);
       notify(false);
     } else if (m.type === 'complete') {
-      loadedSteps = Math.max(loadedSteps, m.loadedSteps);
+      workerLoadedSteps = Math.max(workerLoadedSteps, m.loadedSteps);
       if (keyStore) {
         keyStore.loadedSteps = Math.max(keyStore.loadedSteps, m.loadedSteps);
         keyStore.complete = true;
       }
-      want(targetBlock);
       notify(true);
+    } else if (m.type === 'events_batch') {
+      if (Array.isArray(m.blocks)) {
+        for (const item of m.blocks) {
+          if (!stream.blocks[item.blockIndex]) {
+            stream.blocks[item.blockIndex] = item.events;
+            stream.count += item.events.steps.length;
+          }
+        }
+      }
+      if (Array.isArray(m.ticks)) ticks = m.ticks;
+      if (m.done) putEvents(key, { stream, ticks, complete: true });
+      notify(false);
     } else if (m.type === 'block') {
       if (!header || !accumulator) return;
       const block = blockOf(m.buffer);
       blocks.set(m.blockIndex, block);
-      pending.delete(m.blockIndex);
       if (!stream.blocks[m.blockIndex]) {
         stream.blocks[m.blockIndex] = m.events;
         stream.count += m.events.steps.length;
         accumulator.add(m.events);
-        ticks = accumulator.ticks();
+        if (!cachedEvents?.complete && ticks.length === 0) ticks = accumulator.ticks();
       }
       trim(targetBlock);
       notify(true);
@@ -497,18 +525,13 @@ export function openTape(
       notify(true);
     }
   };
-  activeHandler = handler;
-
-  const initialAnchor = Math.floor(Math.max(0, initialStep) / BLOCK_FRAMES);
-  const totalInitialBlocks = Math.ceil((horizon + 1) / BLOCK_FRAMES);
-  const addInitial = (b: number) => {
-    if (b >= 0 && b < totalInitialBlocks) pending.add(b);
+  const onFail = (err: Error) => {
+    if (closed) return;
+    error = err;
+    notify(true);
   };
-  if (initialAnchor > 0) addInitial(initialAnchor - 1);
-  addInitial(initialAnchor);
-  for (let k = 1; k < LOOKAHEAD_BLOCKS; k++) addInitial(initialAnchor + k);
-  const initHistStart = Math.max(0, initialAnchor - HISTORY_BLOCKS);
-  for (let b = initHistStart; b <= initialAnchor - 2; b++) addInitial(b);
+  activeHandler = handler;
+  activeFail = onFail;
 
   worker.postMessage({
     type: 'open',
@@ -522,9 +545,8 @@ export function openTape(
     horizon,
     expectedHash: hash.toString(16).padStart(16, '0'),
     initialStep,
-    windowBlocks: LOOKAHEAD_BLOCKS,
-    historyBlocks: HISTORY_BLOCKS,
     needInit: geometry === null,
+    skipScan: Boolean(cachedEvents?.complete),
   });
 
   const keyframeFor = (step: number): EnvFrame | null => {
@@ -541,7 +563,7 @@ export function openTape(
     const step = Math.floor(i);
     if (step < 0 || step >= header.frames) return false;
     if (step === 0) return initial !== null;
-    if (step > loadedSteps) return false;
+    if (step > workerLoadedSteps) return false;
     const blockIndex = Math.floor(step / header.blockFrames);
     const block = blocks.get(blockIndex);
     if (!block) return false;
@@ -565,13 +587,18 @@ export function openTape(
     return keyframeFor(step);
   };
 
+  const sendFocus = (anchor: number, force: boolean) => {
+    if (closed || decoderWorker !== worker) return;
+    worker.postMessage({ type: 'focus', opId, anchor, force });
+  };
+
   handle = {
     environment,
     seed,
     decoder,
     get geometry() { return geometry; },
     get events() { return stream; },
-    get frameCount() { return loadedSteps + 1; },
+    get frameCount() { return workerLoadedSteps + 1; },
     get ticks() { return ticks; },
     get error() { return error; },
     onChange: () => {},
@@ -606,7 +633,8 @@ export function openTape(
       const anchor = Math.floor(step / header.blockFrames);
       if (anchor !== targetBlock) {
         targetBlock = anchor;
-        want(anchor);
+        trim(anchor);
+        sendFocus(anchor, !blocks.has(anchor));
       }
     },
     seek(position, dragging = false) {
@@ -615,27 +643,24 @@ export function openTape(
       const anchor = Math.floor(step / BLOCK_FRAMES);
       targetBlock = anchor;
       if (dragging) return;
-      if (blocks.has(anchor)) {
-        want(anchor);
-        return;
+      trim(anchor);
+      const missing = !blocks.has(anchor) || (anchor > 0 && !blocks.has(anchor - 1));
+      const now = performance.now();
+      const force = missing && (anchor !== lastForceAnchor || now - lastForceAt >= 250);
+      if (force) {
+        lastForceAnchor = anchor;
+        lastForceAt = now;
       }
-      if (pending.has(anchor)) return;
-      pending.clear();
-      const totalBlocks = Math.ceil((horizon + 1) / BLOCK_FRAMES);
-      const list: number[] = [];
-      const add = (b: number) => {
-        if (b >= 0 && b < totalBlocks && !blocks.has(b) && !pending.has(b)) {
-          pending.add(b);
-          list.push(b);
-        }
-      };
-      const immediateCount = anchor > 0 && !blocks.has(anchor - 1) ? 2 : 1;
-      if (anchor > 0) add(anchor - 1);
-      add(anchor);
-      for (let k = 1; k < LOOKAHEAD_BLOCKS; k++) add(anchor + k);
-      const histStart = Math.max(0, anchor - HISTORY_BLOCKS);
-      for (let b = histStart; b <= anchor - 2; b++) add(b);
-      if (list.length > 0) worker.postMessage({ type: 'jump', opId, blocks: list, immediateCount });
+      sendFocus(anchor, force);
+    },
+    nudge(position) {
+      if (closed) return;
+      const step = Math.max(0, Math.min(horizon, Math.floor(position)));
+      const anchor = Math.floor(step / BLOCK_FRAMES);
+      targetBlock = anchor;
+      lastForceAnchor = anchor;
+      lastForceAt = performance.now();
+      sendFocus(anchor, true);
     },
     drop() {
       if (closed) return;
@@ -645,9 +670,9 @@ export function openTape(
         rafId = 0;
       }
       blocks.clear();
-      pending.clear();
       if (activeHandler === handler) activeHandler = null;
-      worker.postMessage({ type: 'cancel', opId });
+      if (activeFail === onFail) activeFail = null;
+      if (decoderWorker === worker) worker.postMessage({ type: 'cancel', opId });
     },
   };
 

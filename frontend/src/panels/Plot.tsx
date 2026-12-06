@@ -24,6 +24,7 @@ export function Plot({ label, height, spec, yLabel, playhead = false, seek }: {
   const widthRef = useRef(0);
   const marks = useRef({ playhead: null as number | null, cursor: null as number | null });
   const lastDragStep = useRef<number | null>(null);
+  const draggingPlot = useRef(false);
   const raf = useRef(0);
 
   const updateOverlays = (): void => {
@@ -100,6 +101,12 @@ export function Plot({ label, height, spec, yLabel, playhead = false, seek }: {
       frameListeners.delete(listen);
       cancelAnimationFrame(raf.current);
       raf.current = 0;
+      if (draggingPlot.current) {
+        draggingPlot.current = false;
+        const step = lastDragStep.current;
+        lastDragStep.current = null;
+        if (seek !== undefined && step !== null) seek(step, false);
+      }
     };
   }, [playhead]);
 
@@ -122,6 +129,7 @@ export function Plot({ label, height, spec, yLabel, playhead = false, seek }: {
         event.currentTarget.setPointerCapture(event.pointerId);
         const step = stepAt(event);
         if (step !== null) {
+          draggingPlot.current = true;
           lastDragStep.current = step;
           seek(step, true);
         }
@@ -129,26 +137,47 @@ export function Plot({ label, height, spec, yLabel, playhead = false, seek }: {
       onPointerMove={(event) => {
         const step = stepAt(event);
         marks.current.cursor = step;
-        if (seek !== undefined && step !== null && event.currentTarget.hasPointerCapture(event.pointerId)) {
-          lastDragStep.current = step;
-          seek(step, true);
+        if (seek !== undefined && draggingPlot.current) {
+          if (event.buttons === 0) {
+            draggingPlot.current = false;
+            const finalStep = step ?? lastDragStep.current;
+            lastDragStep.current = null;
+            if (finalStep !== null) seek(finalStep, false);
+          } else if (step !== null) {
+            lastDragStep.current = step;
+            seek(step, true);
+          }
         }
         updateOverlays();
       }}
       onPointerUp={(event) => {
         if (event.currentTarget.hasPointerCapture(event.pointerId)) {
           event.currentTarget.releasePointerCapture(event.pointerId);
+        }
+        if (draggingPlot.current) {
+          draggingPlot.current = false;
           const step = stepAt(event) ?? lastDragStep.current;
-          if (seek !== undefined && step !== null) seek(step, false);
           lastDragStep.current = null;
+          if (seek !== undefined && step !== null) seek(step, false);
         }
       }}
       onPointerCancel={(event) => {
         if (event.currentTarget.hasPointerCapture(event.pointerId)) {
           event.currentTarget.releasePointerCapture(event.pointerId);
+        }
+        if (draggingPlot.current) {
+          draggingPlot.current = false;
           const step = stepAt(event) ?? lastDragStep.current;
-          if (seek !== undefined && step !== null) seek(step, false);
           lastDragStep.current = null;
+          if (seek !== undefined && step !== null) seek(step, false);
+        }
+      }}
+      onLostPointerCapture={(event) => {
+        if (draggingPlot.current) {
+          draggingPlot.current = false;
+          const step = stepAt(event) ?? lastDragStep.current;
+          lastDragStep.current = null;
+          if (seek !== undefined && step !== null) seek(step, false);
         }
       }}
       onPointerLeave={() => {
