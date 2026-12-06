@@ -716,6 +716,7 @@ static void drawRadarFrame(FILE *f, const RadarStep *M, int nM, int seg, double 
     static const char *const AG[4] = {"OaK","Oracle","PPO","Random"};
     static const char *const CL[4] = {"#5548b4","#52a96a","#68a8cc","#e88152"};
     const RadarStep *a = &M[seg], *b = &M[seg + 1], *meta = u < 0.5 ? a : b;
+    const char *col = meta->col;
     double axes[8], overall = a->overall + (b->overall - a->overall) * u;
     double logSps = log10(a->sps) + (log10(b->sps) - log10(a->sps)) * u, sps = pow(10.0, logSps);
     double tPos = (double)seg + u;
@@ -732,12 +733,12 @@ static void drawRadarFrame(FILE *f, const RadarStep *M, int nM, int seg, double 
     svgTxt(f, cx + R * (-lo) / sp + 4.0, cy - 4.0, 10, "#e88152", "start", 600, "0");
     svgTxt(f, cx + R * (0.5 - lo) / sp, cy + 12.0, 10, "#647084", "middle", 400, "0.5");
     svgTxt(f, cx + R * (1.0 - lo) / sp + 4.0, cy - 4.0, 10, "#52a96a", "start", 600, "1");
-    int maxGhost = seg + (u > 0.85 ? 1 : 0);
-    for (int m = 0; m < maxGhost && m < nM; m++) {
-        if (m != 0 && m != 4 && m != 5 && m != 6 && m != 7) continue;
+    int maxGhost = seg + (u >= 0.95 ? 1 : 0);
+    for (int m = 0; m <= maxGhost && m < nM; m++) {
+        if (fabs(tPos - (double)m) < 0.05) continue;
         fputs("<polygon points=\"", f);
         for (int i = 0; i < 8; i++) { double rd = R * clampD((M[m].axes[i] - lo) / sp, 0.0, 1.06); fprintf(f, "%s%.1f,%.1f", i ? " " : "", cx + rd * cos(ang[i]), cy + rd * sin(ang[i])); }
-        fputs("\" fill=\"none\" stroke=\"#5548b4\" stroke-opacity=\"0.14\" stroke-width=\"1.1\" stroke-linejoin=\"round\"/>\n", f);
+        fprintf(f, "\" fill=\"none\" stroke=\"%s\" stroke-opacity=\"0.24\" stroke-width=\"1.25\" stroke-linejoin=\"round\"/>\n", M[m].col);
     }
     fputs("<polygon points=\"", f);
     for (int i = 0; i < 8; i++) { double rd = R * clampD((axPpo[i] - lo) / sp, 0.0, 1.06); fprintf(f, "%s%.1f,%.1f", i ? " " : "", cx + rd * cos(ang[i]), cy + rd * sin(ang[i])); }
@@ -802,15 +803,26 @@ static void drawRadarFrame(FILE *f, const RadarStep *M, int nM, int seg, double 
     fputs("\" fill=\"none\" stroke=\"#cbd5e1\" stroke-width=\"1.4\" stroke-linejoin=\"round\"/>\n", f);
 
     double curX = spsXPos(tPos, gx0, gx1, nM - 1), curY = spsYPos(sps, gy0, gy1);
-    fprintf(f, "<polygon points=\"%.1f,%.1f", gx0, gy1);
-    for (int i = 0; i <= seg; i++) fprintf(f, " %.1f,%.1f", spsXPos((double)i, gx0, gx1, nM - 1), spsYPos(M[i].sps, gy0, gy1));
-    fprintf(f, " %.1f,%.1f %.1f,%.1f\" fill=\"#5548b4\" fill-opacity=\"0.10\"/>\n", curX, curY, curX, gy1);
-
-    fputs("<polyline points=\"", f);
-    for (int i = 0; i <= seg; i++) fprintf(f, "%s%.1f,%.1f", i ? " " : "", spsXPos((double)i, gx0, gx1, nM - 1), spsYPos(M[i].sps, gy0, gy1));
-    fprintf(f, " %.1f,%.1f\" fill=\"none\" stroke=\"#5548b4\" stroke-width=\"2.4\" stroke-linejoin=\"round\"/>\n", curX, curY);
-    for (int i = 0; i <= seg; i++) fprintf(f, "<circle cx=\"%.1f\" cy=\"%.1f\" r=\"2.4\" fill=\"#5548b4\"/>\n", spsXPos((double)i, gx0, gx1, nM - 1), spsYPos(M[i].sps, gy0, gy1));
-    fprintf(f, "<circle cx=\"%.1f\" cy=\"%.1f\" r=\"5.5\" fill=\"#5548b4\" fill-opacity=\"0.22\"/><circle cx=\"%.1f\" cy=\"%.1f\" r=\"3.4\" fill=\"#5548b4\" stroke=\"#ffffff\" stroke-width=\"1.3\"/>\n", curX, curY, curX, curY);
+    for (int i = 0; i < seg; i++) {
+        double x0 = spsXPos((double)i, gx0, gx1, nM - 1), y0 = spsYPos(M[i].sps, gy0, gy1);
+        double x1 = spsXPos((double)(i + 1), gx0, gx1, nM - 1), y1 = spsYPos(M[i + 1].sps, gy0, gy1);
+        fprintf(f, "<polygon points=\"%.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f\" fill=\"%s\" fill-opacity=\"0.10\"/>\n", x0, gy1, x0, y0, x1, y1, x1, gy1, M[i + 1].col);
+    }
+    if (u > 0.0) {
+        double x0 = spsXPos((double)seg, gx0, gx1, nM - 1), y0 = spsYPos(M[seg].sps, gy0, gy1);
+        fprintf(f, "<polygon points=\"%.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f\" fill=\"%s\" fill-opacity=\"0.10\"/>\n", x0, gy1, x0, y0, curX, curY, curX, gy1, M[seg + 1].col);
+    }
+    for (int i = 0; i < seg; i++) {
+        double x0 = spsXPos((double)i, gx0, gx1, nM - 1), y0 = spsYPos(M[i].sps, gy0, gy1);
+        double x1 = spsXPos((double)(i + 1), gx0, gx1, nM - 1), y1 = spsYPos(M[i + 1].sps, gy0, gy1);
+        fprintf(f, "<line x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\" stroke=\"%s\" stroke-width=\"2.6\" stroke-linecap=\"round\"/>\n", x0, y0, x1, y1, M[i + 1].col);
+    }
+    if (u > 0.0) {
+        double x0 = spsXPos((double)seg, gx0, gx1, nM - 1), y0 = spsYPos(M[seg].sps, gy0, gy1);
+        fprintf(f, "<line x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\" stroke=\"%s\" stroke-width=\"2.6\" stroke-linecap=\"round\"/>\n", x0, y0, curX, curY, M[seg + 1].col);
+    }
+    for (int i = 0; i <= seg; i++) fprintf(f, "<circle cx=\"%.1f\" cy=\"%.1f\" r=\"2.6\" fill=\"%s\"/>\n", spsXPos((double)i, gx0, gx1, nM - 1), spsYPos(M[i].sps, gy0, gy1), M[i].col);
+    fprintf(f, "<circle cx=\"%.1f\" cy=\"%.1f\" r=\"5.5\" fill=\"%s\" fill-opacity=\"0.22\"/><circle cx=\"%.1f\" cy=\"%.1f\" r=\"3.4\" fill=\"%s\" stroke=\"#ffffff\" stroke-width=\"1.3\"/>\n", curX, curY, col, curX, curY, col);
 
     static const int XT[4] = { 0, 4, 6, 12 };
     static const char *const XL[4] = { "Apr", "Jul", "Sep", "Nov" };
@@ -878,7 +890,7 @@ static void cmdRadar(void) {
     av[ai++] = "magick"; av[ai++] = "-delay"; av[ai++] = "8";
     for (size_t i = 0u; i + 1u < nf; i++) { fn[i] = xdup(pf("%s/f%04zu.png", fd, i)); av[ai++] = fn[i]; }
     av[ai++] = "-delay"; av[ai++] = "350"; fn[nf - 1u] = xdup(pf("%s/f%04zu.png", fd, nf - 1u)); av[ai++] = fn[nf - 1u];
-    av[ai++] = "+dither"; av[ai++] = "-colors"; av[ai++] = "96"; av[ai++] = "+remap";
+    av[ai++] = "+dither"; av[ai++] = "-colors"; av[ai++] = "256"; av[ai++] = "+remap";
     av[ai++] = "-layers"; av[ai++] = "OptimizePlus"; av[ai++] = "-layers"; av[ai++] = "OptimizeTransparency";
     av[ai++] = "-loop"; av[ai++] = "0"; av[ai++] = tmpGif; av[ai++] = NULL;
     if (runProc(av, NULL, NULL, 0, false)) { unlink(tmpGif); for (size_t i = 0u; i < nf; i++) free(fn[i]); free(fn); free(av); free(tmpGif); free(gif); die("magick failed"); }
