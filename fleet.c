@@ -714,8 +714,9 @@ static double spsYPos(double sps, double y0, double y1) {
 static void drawRadarFrame(FILE *f, const RadarStep *M, int nM, int seg, double u, const size_t ac[9], const double axPpo[8], double ppoAll, double ppoSps, const char *best) {
     static const char *const CT[8] = {"control","navigation","memory","decision","prediction","world","games","puzzles"};
     static const char *const AG[4] = {"OaK","Oracle","PPO","Random"};
+    static const char *const CL[4] = {"#5548b4","#52a96a","#68a8cc","#e88152"};
     const RadarStep *a = &M[seg], *b = &M[seg + 1], *meta = u < 0.5 ? a : b;
-    const char *col = meta->col, *CL[4] = {col,"#52a96a","#68a8cc","#e88152"};
+    const char *col = meta->col;
     double axes[8], overall = a->overall + (b->overall - a->overall) * u;
     double logSps = log10(a->sps) + (log10(b->sps) - log10(a->sps)) * u, sps = pow(10.0, logSps);
     double tPos = (double)seg + u;
@@ -745,8 +746,8 @@ static void drawRadarFrame(FILE *f, const RadarStep *M, int nM, int seg, double 
     for (int i = 0; i < 8; i++) { double rd = R * clampD((axPpo[i] - lo) / sp, 0.0, 1.06); fprintf(f, "<rect x=\"%.1f\" y=\"%.1f\" width=\"5\" height=\"5\" fill=\"#68a8cc\"/>\n", cx + rd * cos(ang[i]) - 2.5, cy + rd * sin(ang[i]) - 2.5); }
     fputs("<polygon points=\"", f);
     for (int i = 0; i < 8; i++) { double rd = R * clampD((axes[i] - lo) / sp, 0.0, 1.06); fprintf(f, "%s%.1f,%.1f", i ? " " : "", cx + rd * cos(ang[i]), cy + rd * sin(ang[i])); }
-    fprintf(f, "\" fill=\"%s\" fill-opacity=\"0.14\" stroke=\"%s\" stroke-width=\"2.8\" stroke-linejoin=\"round\"/>\n", col, col);
-    for (int i = 0; i < 8; i++) { double rd = R * clampD((axes[i] - lo) / sp, 0.0, 1.06); fprintf(f, "<circle cx=\"%.1f\" cy=\"%.1f\" r=\"3.6\" fill=\"%s\"/>\n", cx + rd * cos(ang[i]), cy + rd * sin(ang[i]), col); }
+    fputs("\" fill=\"#5548b4\" fill-opacity=\"0.14\" stroke=\"#5548b4\" stroke-width=\"2.8\" stroke-linejoin=\"round\"/>\n", f);
+    for (int i = 0; i < 8; i++) { double rd = R * clampD((axes[i] - lo) / sp, 0.0, 1.06); fprintf(f, "<circle cx=\"%.1f\" cy=\"%.1f\" r=\"3.6\" fill=\"#5548b4\"/>\n", cx + rd * cos(ang[i]), cy + rd * sin(ang[i])); }
     for (int i = 0; i < 8; i++) {
         double c = cos(ang[i]), s = sin(ang[i]), dist = R + (fabs(c) < 0.2 ? 22.0 : 21.0);
         double x = cx + dist * c, y = cy + dist * s + (s < -0.5 ? -8.0 : s > 0.5 ? 6.0 : -2.0);
@@ -754,7 +755,7 @@ static void drawRadarFrame(FILE *f, const RadarStep *M, int nM, int seg, double 
         svgTxt(f, x, y, 13, "#243044", an, 500, "%s", CT[i]);
         svgTxt(f, x, y + 14.0, 10, "#687489", an, 400, "n = %zu", ac[i]);
     }
-    fprintf(f, "<circle cx=\"116\" cy=\"498\" r=\"4\" fill=\"%s\"/>\n", col); svgTxt(f, 125, 502, 11, "#243044", "start", 600, "OaK");
+    fprintf(f, "<circle cx=\"116\" cy=\"498\" r=\"4\" fill=\"#5548b4\"/>\n"); svgTxt(f, 125, 502, 11, "#243044", "start", 600, "OaK");
     fprintf(f, "<rect x=\"176\" y=\"494\" width=\"7\" height=\"7\" fill=\"#68a8cc\"/>\n"); svgTxt(f, 188, 502, 11, "#637084", "start", 400, "PPO");
     fprintf(f, "<line x1=\"236\" y1=\"498\" x2=\"254\" y2=\"498\" stroke=\"#e88152\" stroke-width=\"2\" stroke-dasharray=\"3 3\"/>\n"); svgTxt(f, 259, 502, 11, "#637084", "start", 400, "Random (0)");
     fprintf(f, "<line x1=\"344\" y1=\"498\" x2=\"362\" y2=\"498\" stroke=\"#52a96a\" stroke-width=\"2\" stroke-dasharray=\"5 3\"/>\n"); svgTxt(f, 367, 502, 11, "#637084", "start", 400, "Oracle (1)");
