@@ -49,7 +49,7 @@ typedef struct { TableRowHead h; uint8_t distance[OAK_POLICY_MAX], pad[18]; } Hi
 _Static_assert(sizeof(CellRow) == 64u && sizeof(ExactRow) == 128u && sizeof(HistRow) == 64u, "");
 
 typedef struct {
-    float feature[2u * OAK_FEATURE_MAX], permInput[2u * OAK_PERMS * OAK_PERM_STRIDE];
+    float feature[2u * OAK_FEATURE_MAX], projectedInput[2u * OAK_UNITS * OAK_FANIN];
     float valueWeight[OAK_FEATURE_MAX], valueTrace[OAK_FEATURE_MAX];
     float policy[OAK_HEADS * OAK_POLICY_MAX * OAK_FEATURE_MAX], policyTrace[OAK_POLICY_MAX * OAK_FEATURE_MAX];
     float projection[OAK_UNITS * OAK_FANIN], unitEnergy[2u * OAK_UNITS], unitGate[OAK_UNITS];
@@ -89,7 +89,7 @@ static const float HEAD_DECAY[OAK_HEADS] = { 0.5f, 0.75f, 0.875f };
 static const uint8_t TABLE_KEY[OAK_TABLE_ARMS] = { 0u, 1u, 0u, 1u, 0u }, TABLE_MODE[OAK_TABLE_ARMS] = { TABLE_GREEDY, TABLE_GREEDY, TABLE_PLAN, TABLE_FRONTIER, TABLE_CELLQ };
 
 static inline float *features(OakAgent *a, uint32_t slot) { return a->feature + slot * a->g.features; }
-static inline float *permInputs(OakAgent *a, uint32_t slot) { return a->permInput + slot * OAK_PERMS * a->permStride; }
+static inline float *projectionInput(OakAgent *a, uint32_t slot) { return a->projectedInput + slot * OAK_UNITS * OAK_FANIN; }
 static inline float *headPolicy(OakAgent *a) { return a->policy + a->learner * OAK_POLICY_MAX * a->g.features; }
 static inline TableRowHead *tableRow(OakAgent *a, uint32_t key, uint32_t cell) { return key == 0u ? &a->exactTable[cell].h : &a->histTable[cell].h; }
 static inline const TableRowHead *tableRowConst(const OakAgent *a, uint32_t key, uint32_t cell) { return key == 0u ? &a->exactTable[cell].h : &a->histTable[cell].h; }
@@ -518,7 +518,8 @@ static __attribute__((noinline)) void perceive(OakAgent *a, const float *obs) {
     a->featBound[a->slot] = (traceSafe && rwAbs <= 1e12f && a->projBound <= 1e20f) ? fmaxf(fmaxf(a->traceBound, rwAbs), 1.0f) : INFINITY;
     encode(a, x, obs, traceSafe);
     uint32_t inputs = g.inputs, sources = a->sources, permStride = a->permStride;
-    float *restrict px = permInputs(a, a->slot);
+    float px[OAK_PERMS * OAK_PERM_STRIDE];
+    float *restrict expanded = projectionInput(a, a->slot);
     const float *restrict xr = x;
     #pragma clang loop unroll(disable)
     for (uint32_t p = 0u; p < OAK_PERMS; p++) {
@@ -547,9 +548,12 @@ static __attribute__((noinline)) void perceive(OakAgent *a, const float *obs) {
         const uint16_t *restrict blk = uBlk + j * OAK_FANIN_BLOCKS;
         uint64_t b0, b1; __builtin_memcpy(&b0, blk, 8u); __builtin_memcpy(&b1, blk + 4u, 8u);
         float4 iv0 = oak_load4_off(px, (uint16_t)b0), iv1 = oak_load4_off(px, (uint16_t)(b0 >> 16u)), iv2 = oak_load4_off(px, (uint16_t)(b0 >> 32u)), iv3 = oak_load4_off(px, (uint16_t)(b0 >> 48u));
+        float *row = expanded + j * OAK_FANIN;
+        oak_store4(row, iv0); oak_store4(row + 4u, iv1); oak_store4(row + 8u, iv2); oak_store4(row + 12u, iv3);
         float4 s0 = oak_load4(weight) * iv0, s1 = oak_load4(weight + 4u) * iv1, s2 = oak_load4(weight + 8u) * iv2, s3 = oak_load4(weight + 12u) * iv3;
         float4 e0 = iv0 * iv0, e1 = iv1 * iv1, e2 = iv2 * iv2, e3 = iv3 * iv3;
         iv0 = oak_load4_off(px, (uint16_t)b1); iv1 = oak_load4_off(px, (uint16_t)(b1 >> 16u)); iv2 = oak_load4_off(px, (uint16_t)(b1 >> 32u)); iv3 = oak_load4_off(px, (uint16_t)(b1 >> 48u));
+        oak_store4(row + 16u, iv0); oak_store4(row + 20u, iv1); oak_store4(row + 24u, iv2); oak_store4(row + 28u, iv3);
         s0 = __builtin_elementwise_fma(oak_load4(weight + 16u), iv0, s0); e0 = __builtin_elementwise_fma(iv0, iv0, e0);
         s1 = __builtin_elementwise_fma(oak_load4(weight + 20u), iv1, s1); e1 = __builtin_elementwise_fma(iv1, iv1, e1);
         s2 = __builtin_elementwise_fma(oak_load4(weight + 24u), iv2, s2); e2 = __builtin_elementwise_fma(iv2, iv2, e2);
@@ -1063,20 +1067,11 @@ static __attribute__((noinline, cold)) float updatePolicyFallback(
 static __attribute__((noinline, cold)) void updateProjAllSlow(OakAgent *a, const float *restrict px, const float *restrict signals) {
     float mx = 0.0f;
     for (uint32_t j = 0u; j < OAK_UNITS; j++) for (uint32_t b = 0u; b < OAK_FANIN_BLOCKS; b++) {
-        float *w = a->projection + j * OAK_FANIN + 4u * b; float4 o = oak_load4(w), nw = oak_keepFinite4(o, __builtin_elementwise_fma(splat4(signals[j]), oak_load4_off(px, a->unitBlock[j * OAK_FANIN_BLOCKS + b]), o));
+        float *w = a->projection + j * OAK_FANIN + 4u * b; float4 o = oak_load4(w), nw = oak_keepFinite4(o, __builtin_elementwise_fma(splat4(signals[j]), oak_load4(px + j * OAK_FANIN + 4u * b), o));
         oak_store4(w, nw); mx = fmaxf(mx, vmaxvq_f32((float32x4_t)__builtin_elementwise_abs(nw)));
     }
     a->projBound = mx;
 }
-#define OAK_UPD_PROJ_ROW(W, PX, BLK, SV, LANE) do { \
-    uint64_t b0_, b1_; __builtin_memcpy(&b0_, (BLK), 8u); __builtin_memcpy(&b1_, (BLK) + 4u, 8u); \
-    float32x4_t p0_ = (float32x4_t)oak_load4_off((PX), (uint16_t)b0_), p1_ = (float32x4_t)oak_load4_off((PX), (uint16_t)(b0_ >> 16u)), p2_ = (float32x4_t)oak_load4_off((PX), (uint16_t)(b0_ >> 32u)), p3_ = (float32x4_t)oak_load4_off((PX), (uint16_t)(b0_ >> 48u)); \
-    oak_store4((W), (float4)vfmaq_laneq_f32((float32x4_t)oak_load4((W)), p0_, (SV), (LANE))); oak_store4((W) + 4u, (float4)vfmaq_laneq_f32((float32x4_t)oak_load4((W) + 4u), p1_, (SV), (LANE))); \
-    oak_store4((W) + 8u, (float4)vfmaq_laneq_f32((float32x4_t)oak_load4((W) + 8u), p2_, (SV), (LANE))); oak_store4((W) + 12u, (float4)vfmaq_laneq_f32((float32x4_t)oak_load4((W) + 12u), p3_, (SV), (LANE))); \
-    float32x4_t p4_ = (float32x4_t)oak_load4_off((PX), (uint16_t)b1_), p5_ = (float32x4_t)oak_load4_off((PX), (uint16_t)(b1_ >> 16u)), p6_ = (float32x4_t)oak_load4_off((PX), (uint16_t)(b1_ >> 32u)), p7_ = (float32x4_t)oak_load4_off((PX), (uint16_t)(b1_ >> 48u)); \
-    oak_store4((W) + 16u, (float4)vfmaq_laneq_f32((float32x4_t)oak_load4((W) + 16u), p4_, (SV), (LANE))); oak_store4((W) + 20u, (float4)vfmaq_laneq_f32((float32x4_t)oak_load4((W) + 20u), p5_, (SV), (LANE))); \
-    oak_store4((W) + 24u, (float4)vfmaq_laneq_f32((float32x4_t)oak_load4((W) + 24u), p6_, (SV), (LANE))); oak_store4((W) + 28u, (float4)vfmaq_laneq_f32((float32x4_t)oak_load4((W) + 28u), p7_, (SV), (LANE))); \
-} while (0)
 static __attribute__((noinline, cold)) void rescanCellBound(OakAgent *a) {
     float mx = 0.0f;
     for (uint32_t i = 0u; i < OAK_TABLE; i++) { mx = fmaxf(mx, fabsf(a->cell[i].value)); for (uint32_t d = 0u; d < OAK_POLICY_MAX; d++) { mx = fmaxf(mx, fmaxf(fabsf(a->cell[i].q[d]), fabsf(a->cell[i].policy[d]))); for (uint32_t h = 0u; h < OAK_HEADS; h++) if (h != a->learner && a->bankInit[h]) mx = fmaxf(mx, fabsf(a->cellPolicyBank[h][i][d])); } }
@@ -1227,7 +1222,7 @@ static __attribute__((noinline)) void learn(OakAgent *a) {
     float critic = a->tdNormalized * a->tdInv;
     if (actor == 0.0f && critic == 0.0f) return;
     const float *restrict unit = x + inputs, *restrict gates = a->unitGate + (1u - a->slot) * (OAK_UNITS / 2u);
-    const float *restrict energies = a->unitEnergy + (1u - a->slot) * OAK_UNITS, *restrict px = permInputs(a, 1u - a->slot);
+    const float *restrict energies = a->unitEnergy + (1u - a->slot) * OAK_UNITS, *restrict px = projectionInput(a, 1u - a->slot);
     float signals[OAK_UNITS]; uint32_t half = OAK_UNITS / 2u;
     float4 vCritic = splat4(critic), vActor = splat4(actor), vTrack = splat4(fmaf(corrGate, g.hiddenRate - g.trackingRate, g.trackingRate));
     float4 vOne = splat4(1.0f), vZero = splat4(0.0f), vGate = splat4(a->prevCorr * a->prevCorr);
@@ -1258,12 +1253,13 @@ static __attribute__((noinline)) void learn(OakAgent *a) {
     float dProj = sigMax * sqrtf(fmaxf(evMax, 0.0f)) * 1.001f;
     if (__builtin_expect((evChk - evChk) == 0.0f && evMax <= 1e30f && dProj <= 1e30f && a->projBound <= 1e30f, 1)) {
         a->projBound += dProj;
-        for (uint32_t j = 0u; j < OAK_UNITS; j += 4u) {
-            float32x4_t sv = (float32x4_t)oak_load4(signals + j);
-            OAK_UPD_PROJ_ROW(a->projection + j * OAK_FANIN, px, a->unitBlock + j * OAK_FANIN_BLOCKS, sv, 0);
-            OAK_UPD_PROJ_ROW(a->projection + (j + 1u) * OAK_FANIN, px, a->unitBlock + (j + 1u) * OAK_FANIN_BLOCKS, sv, 1);
-            OAK_UPD_PROJ_ROW(a->projection + (j + 2u) * OAK_FANIN, px, a->unitBlock + (j + 2u) * OAK_FANIN_BLOCKS, sv, 2);
-            OAK_UPD_PROJ_ROW(a->projection + (j + 3u) * OAK_FANIN, px, a->unitBlock + (j + 3u) * OAK_FANIN_BLOCKS, sv, 3);
+        for (uint32_t j = 0u; j < OAK_UNITS; j++) {
+            float4 step = splat4(signals[j]);
+            const float *input = px + j * OAK_FANIN;
+            float *weight = a->projection + j * OAK_FANIN;
+            #pragma clang loop unroll(full)
+            for (uint32_t i = 0u; i < OAK_FANIN; i += 4u)
+                oak_store4(weight + i, __builtin_elementwise_fma(step, oak_load4(input + i), oak_load4(weight + i)));
         }
     } else updateProjAllSlow(a, px, signals);
 }

@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/sysctl.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include "../wasm/bundle_format.h"
@@ -210,13 +211,20 @@ static void run_stream_job(const Job *job) {
     uint32_t chunkCount = horizon ? ((horizon + OAK_CHUNK_STEPS - 1u) / OAK_CHUNK_STEPS) : 0u;
     size_t actionBytes = spec->box ? (size_t)horizon * controls * 4u : (size_t)horizon;
 
-    int checkHash = strcmp(job->expectedHex, "-") != 0;
-    uint64_t expectedHash = checkHash ? strtoull(job->expectedHex, NULL, 16) : 0ull;
+    char *end;
+    uint64_t expectedHash = strtoull(job->expectedHex, &end, 16);
+    if (end - job->expectedHex != 16 || *end) return;
 
     uint32_t *extraRaw = (uint32_t *)calloc((size_t)extraWords + 64u, 4u);
     uint32_t *extra = (uint32_t *)(((uintptr_t)extraRaw + 63u) & ~(uintptr_t)63u);
     uint32_t sw = policy_stateWords(job->policy);
-    uint32_t *state = (uint32_t *)calloc((size_t)sw + 4u, 4u);
+    size_t alignment = 0u, alignmentSize = sizeof alignment;
+    uint32_t *state = NULL;
+    if (sysctlbyname("hw.cachelinesize", &alignment, &alignmentSize, NULL, 0u) ||
+        posix_memalign((void **)&state, alignment, ((size_t)sw + 1u) * sizeof *state)) {
+        free(extraRaw);
+        return;
+    }
     uint32_t *keyRow = (uint32_t *)malloc((size_t)width * 4u);
 
     size_t maxActChunk = spec->box ? (size_t)OAK_CHUNK_STEPS * controls * 4u : (size_t)OAK_CHUNK_STEPS;
@@ -266,12 +274,11 @@ static void run_stream_job(const Job *job) {
     int ok = write_all(job->fd, scratch, headSize);
     if (ok && fp) ok = fwrite(scratch, 1, headSize, fp) == headSize;
 
-    LaneTally t = lane.tally;
     float ctrl[OAK_ENV_ACT_MAX];
 
     for (uint32_t c = 0u; ok && c < chunkCount; c++) {
         if (fd_closed(job->fd)) { ok = 0; break; }
-        uint32_t startStep = t.step;
+        uint32_t startStep = lane.tally.step;
         uint32_t nSteps = horizon - startStep;
         if (nSteps > OAK_CHUNK_STEPS) nSteps = OAK_CHUNK_STEPS;
         uint32_t endStep = startStep + nSteps;
@@ -288,32 +295,16 @@ static void run_stream_job(const Job *job) {
         uint32_t keyPos = 0u;
 
         for (uint32_t i = 0u; i < nSteps; i++) {
-            for (uint32_t d = 0u; d < OAK_ENV_ACT_MAX; d++) ctrl[d] = 0.0f;
-            policy_act(job->policy, state, 0u, spec->id, job->seed, t.step, lane.obs, t.reward, t.done, lane.words, extra, ctrl, shared);
+            lane_window(&lane, 0u, state, extra, shared, job->policy, lane.tally.step + 1u, ctrl);
             if (spec->box) memcpy(actDst + (size_t)i * controls * 4u, ctrl, controls * 4u);
             else actDst[i] = (uint8_t)(int)ctrl[0];
-            uint32_t done = 0u;
-            float reward = env_step(spec->id, job->seed, t.step + 1u, ctrl, lane.words, extra, lane.obs, &done, shared);
-            t.done = done;
-            t.reward = reward;
-            t.hash = (t.hash ^ (uint64_t)floatWord(reward)) * OAK_HASH_PRIME;
-            if (isfinite(reward)) {
-                float adjusted = reward - t.compensation;
-                float next = t.sum + adjusted;
-                t.compensation = (next - t.sum) - adjusted;
-                t.sum = next;
-            }
-            if (t.health == OAK_HEALTH_ALIVE && (!isfinite(reward) || !lane_finite(lane.obs, spec->obs))) t.health = t.step + 1u;
-            t.step += 1u;
-            if ((t.step % OAK_KEY_STRIDE) == 0u) {
-                lane.tally = t;
+            if (lane.tally.step % OAK_KEY_STRIDE == 0u) {
                 pack_frame(spec, shared, controls, &lane, extra, ctrl, keyRow);
                 memcpy(keyDst + (size_t)keyPos * width * 4u, keyRow, (size_t)width * 4u);
                 keyPos++;
             }
         }
         if (hasCkpt) {
-            lane.tally = t;
             store_ckpt_at(spec, extraWords, ckptDst, &lane, extra);
         }
 
@@ -324,7 +315,8 @@ static void run_stream_job(const Job *job) {
         if (ok && fp) ok = fwrite(scratch, 1, chunkLen, fp) == chunkLen;
     }
 
-    if (ok && checkHash && t.hash != expectedHash) ok = 0;
+    LaneTally t = lane.tally;
+    if (t.step != horizon || t.hash != expectedHash || t.health != OAK_HEALTH_ALIVE) ok = 0;
 
     if (ok) {
         BundleFooter f = { OAK_FOOTER_MAGIC, (uint32_t)(t.hash & 0xffffffffull), (uint32_t)(t.hash >> 32), t.health };

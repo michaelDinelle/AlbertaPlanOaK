@@ -78,8 +78,8 @@ const keyframeCache = new Map<string, KeyframeStore>();
 const eventCache = new Map<string, CachedEvents>();
 const envById = new Map<string, EnvDescriptor>();
 
-export function bundleKey(envId: string, policy: Policy, seed: number, horizon: number): string {
-  return `${envId}:${policy}:${seed}:${horizon}`;
+export function bundleKey(runId: string, envId: string, policy: Policy, seed: number, horizon: number, hash: bigint): string {
+  return `${runId}:${envId}:${policy}:${seed}:${horizon}:${hash.toString(16)}`;
 }
 
 function initKey(envId: string, seed: number, horizon: number): string {
@@ -339,7 +339,7 @@ export function openTape(
   envById.set(environment.envId, environment);
   const worker = ensureWorker();
   const opId = nextOpId++;
-  const key = bundleKey(environment.envId, policy, seed, horizon);
+  const key = bundleKey(runId, environment.envId, policy, seed, horizon, hash);
   const iKey = initKey(environment.envId, seed, horizon);
   const decoder = sceneOf(environment).decoder;
 

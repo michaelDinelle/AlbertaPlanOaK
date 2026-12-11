@@ -1,18 +1,16 @@
 import { watch } from 'node:fs';
 import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import index from './index.html';
 import wgsl from './wgsl';
 import type { EnvDescriptor } from './src/data/envs';
-import { ENGINE_FILES, JUDGE_FILE, RECORDED_ENGINE, packSummary, type Baselines, type Meta, type Policy, type RunIndexEntry } from './src/data/layout';
+import { ENGINE_FILES, HEALTH_ALIVE, JUDGE_FILE, RECORDED_ENGINE, packSummary, type Baselines, type Meta, type Policy, type RunIndexEntry } from './src/data/layout';
 
 const REPO = resolve(import.meta.dir, '..');
 const BENCH = join(REPO, '.oak-benchmarks');
 const PUBLIC = resolve(import.meta.dir, 'public');
 const BEST = join(REPO, 'best');
-const BUNDLER_BIN = resolve(import.meta.dir, '.cache', 'oak-bundler');
 const BUNDLER_BUILD = resolve(import.meta.dir, 'native', 'build.sh');
-const BUNDLER_SOCK = resolve(import.meta.dir, '.cache', `oak-bundler.${process.pid}.sock`);
 const POLICY_INDEX: Record<Policy, number> = { oak: 0, ppo: 1, random: 2, oracle: 3 };
 const FOOTER_MAGIC = 0x544f4f46;
 
@@ -27,7 +25,8 @@ const meta = async (root: string): Promise<Meta> => {
   for (const field of ['seeds', 'steps', 'batch', 'window', 'policy', 'startedAt', 'envSchedule'] as const) {
     if (!(field in m)) throw new HttpError(500, `${root}/meta.json lacks ${field}`);
   }
-  if (m.seeds.length !== m.batch || m.envSchedule.flatMap(e => Array.from({ length: e.seedEnd - e.seedStart + 1 }, (_, i) => e.seedStart + i)).some((seed, i) => seed !== m.seeds[i])) throw new HttpError(500, 'Recording lane schedule is inconsistent');
+  const seeds = m.envSchedule.flatMap(e => Array.from({ length: e.seedEnd - e.seedStart + 1 }, (_, i) => e.seedStart + i));
+  if (seeds.length !== m.batch || m.seeds.length !== m.batch || seeds.some((seed, i) => seed !== m.seeds[i])) throw new HttpError(500, 'Recording lane schedule is inconsistent');
   return m;
 };
 
@@ -98,57 +97,68 @@ function laneDescriptor(m: Meta, lane: number): { envId: string; seed: number } 
   throw new HttpError(404, `Unknown lane ${lane}`);
 }
 
-let bundlerProc: ReturnType<typeof Bun.spawn> | null = null;
-let bundlerReady: Promise<string> | null = null;
-let bundlerBuildPromise: Promise<void> | null = null;
+const binaries = new Map<string, Promise<string>>();
+const sockets = new Map<string, Promise<string>>();
+const bundlers = new Map<string, ReturnType<typeof Bun.spawn>>();
+let buildQueue = Promise.resolve();
+let nextSocket = 0;
 
-async function ensureBundlerBinary(): Promise<void> {
-  if (await present(BUNDLER_BIN)) return;
-  bundlerBuildPromise ??= (async () => {
-    const proc = Bun.spawn(['sh', BUNDLER_BUILD], { cwd: REPO, stdout: 'pipe', stderr: 'pipe' });
-    const [err, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
-    if (code !== 0) throw new Error(`oak-bundler build failed: ${err}`);
-  })();
-  try {
-    await bundlerBuildPromise;
-  } finally {
-    bundlerBuildPromise = null;
-  }
+function bundlerBinary(root: string): Promise<string> {
+  const existing = binaries.get(root);
+  if (existing) return existing;
+  const pending = buildQueue.then(async () => {
+    const proc = Bun.spawn(['sh', BUNDLER_BUILD, root], { cwd: REPO, stdout: 'pipe', stderr: 'pipe' });
+    const [output, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+    if (code !== 0 || !output.trim()) throw new Error(`oak-bundler build failed: ${err}`);
+    return output.trim();
+  });
+  buildQueue = pending.then(() => {}, () => {});
+  binaries.set(root, pending);
+  pending.catch(() => { binaries.delete(root); });
+  return pending;
 }
 
-async function getBundlerSock(): Promise<string> {
-  if (bundlerReady) return bundlerReady;
-  const boot = (async (): Promise<string> => {
-    await ensureBundlerBinary();
-    await unlink(BUNDLER_SOCK).catch(() => {});
-    const proc = Bun.spawn([BUNDLER_BIN, BUNDLER_SOCK], { cwd: REPO, stdin: 'pipe', stdout: 'pipe', stderr: 'inherit' });
-    bundlerProc = proc;
-    const reader = (proc.stdout as ReadableStream<Uint8Array>).getReader();
+async function getBundlerSock(root: string): Promise<string> {
+  const binary = await bundlerBinary(root);
+  const existing = sockets.get(binary);
+  if (existing) return existing;
+  const socket = resolve(import.meta.dir, '.cache', `oak-bundler.${process.pid}.${nextSocket++}.sock`);
+  const boot = (async () => {
+    await unlink(socket).catch(err => { if (!missing(err)) throw err; });
+    const proc = Bun.spawn([binary, socket], { cwd: REPO, stdin: 'pipe', stdout: 'pipe', stderr: 'inherit' });
+    bundlers.set(socket, proc);
+    void proc.exited.then(() => {
+      bundlers.delete(socket);
+      if (sockets.get(binary) === boot) sockets.delete(binary);
+    });
+    const reader = proc.stdout.getReader();
     const decoder = new TextDecoder();
     let text = '';
-    while (!text.includes('\n')) {
-      const { value, done } = await reader.read();
-      if (done) throw new Error('oak-bundler exited before READY');
-      text += decoder.decode(value, { stream: true });
-    }
-    reader.releaseLock();
-    if (!text.trim().startsWith('READY')) throw new Error(`Unexpected oak-bundler banner: ${text}`);
-    void proc.exited.then(() => {
-      if (bundlerProc === proc) {
-        bundlerProc = null;
-        bundlerReady = null;
+    try {
+      while (!text.includes('\n')) {
+        const { value, done } = await reader.read();
+        if (done) throw new Error('oak-bundler exited before READY');
+        text += decoder.decode(value, { stream: true });
       }
-    });
-    return BUNDLER_SOCK;
+      if (!text.trim().startsWith('READY')) throw new Error(`Unexpected oak-bundler banner: ${text}`);
+      return socket;
+    } catch (error) {
+      proc.kill();
+      throw error;
+    } finally {
+      reader.releaseLock();
+    }
   })();
-  bundlerReady = boot;
-  boot.catch(() => { if (bundlerReady === boot) bundlerReady = null; });
+  sockets.set(binary, boot);
+  boot.catch(() => { if (sockets.get(binary) === boot) sockets.delete(binary); });
   return boot;
 }
 
 process.on('exit', () => {
-  try { bundlerProc?.kill(); } catch {}
-  try { void unlink(BUNDLER_SOCK); } catch {}
+  for (const [socket, proc] of bundlers) {
+    proc.kill();
+    void unlink(socket).catch(() => {});
+  }
 });
 
 const BUNDLE_RAM_BUDGET = 128 * 1024 * 1024;
@@ -206,7 +216,7 @@ interface StreamJob {
 const activeStreams = new Map<string, StreamJob>();
 let prewarmEpoch = 0;
 
-function hasValidFooter(chunks: Uint8Array[], totalBytes: number): boolean {
+function hasValidFooter(chunks: Uint8Array[], totalBytes: number, expected: bigint): boolean {
   if (totalBytes < 96) return false;
   const tail = new Uint8Array(16);
   let need = 16;
@@ -217,7 +227,7 @@ function hasValidFooter(chunks: Uint8Array[], totalBytes: number): boolean {
     need -= take;
   }
   const view = new DataView(tail.buffer);
-  return view.getUint32(0, true) === FOOTER_MAGIC;
+  return view.getUint32(0, true) === FOOTER_MAGIC && view.getBigUint64(4, true) === expected && view.getUint32(12, true) === HEALTH_ALIVE;
 }
 
 function abortStream(job: StreamJob): void {
@@ -256,7 +266,7 @@ function startStreamJob(root: string, lane: number, m: Meta, prio: 0 | 1, epoch:
       const [{ envId, seed }, hashes, sockPath] = await Promise.all([
         Promise.resolve(laneDescriptor(m, lane)),
         cachedHashes(root),
-        getBundlerSock(),
+        getBundlerSock(root),
       ]);
       await mkdir(dir, { recursive: true });
       if (job.aborted) return;
@@ -287,7 +297,7 @@ function startStreamJob(root: string, lane: number, m: Meta, prio: 0 | 1, epoch:
             if (activeStreams.get(key) === job) activeStreams.delete(key);
             if (job.aborted || job.done) return;
             job.done = true;
-            if (!hasValidFooter(job.chunks, job.totalBytes)) {
+            if (!hasValidFooter(job.chunks, job.totalBytes, hashes[lane]!)) {
               const err = new Error(`Incomplete or invalid bundle stream for ${envId} lane ${lane}`);
               job.error = err;
               for (const listener of job.listeners) listener.fail(err);
@@ -418,21 +428,20 @@ async function prewarmLane(root: string, lane: number, epoch: number): Promise<v
   startStreamJob(root, lane, m, 1, epoch);
 }
 
-let sharedGzPromise: Promise<Uint8Array<ArrayBuffer>> | null = null;
+let sharedCache: { binary: string; data: Promise<Uint8Array<ArrayBuffer>> } | null = null;
 async function sharedPayload(): Promise<Uint8Array<ArrayBuffer>> {
-  if (sharedGzPromise) return sharedGzPromise;
+  const root = await runRoot(await bestId());
+  const binary = await bundlerBinary(root);
+  if (sharedCache?.binary === binary) return sharedCache.data;
   const p = (async (): Promise<Uint8Array<ArrayBuffer>> => {
-    const diskPath = join(BENCH, '.shared.bin.gz');
-    await ensureBundlerBinary();
-    const binStamp = (await stat(BUNDLER_BIN)).mtimeMs;
-    const diskInfo = await stat(diskPath).catch(err => { if (missing(err)) return null; throw err; });
-    if (diskInfo && diskInfo.mtimeMs >= binStamp) {
+    const diskPath = join(dirname(binary), 'shared.bin.gz');
+    if (await present(diskPath)) {
       const b = await readFile(diskPath);
       return new Uint8Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)) as Uint8Array<ArrayBuffer>;
     }
-    const rawTmp = join(BENCH, `.shared.${process.pid}.${Date.now()}.bin`);
+    const rawTmp = join(dirname(binary), `.shared.${process.pid}.${Date.now()}.bin`);
     try {
-      const sockPath = await getBundlerSock();
+      const sockPath = await getBundlerSock(root);
       const reply = await new Promise<string>((resolvePromise, rejectPromise) => {
         let text = '';
         void Bun.connect({
@@ -456,8 +465,8 @@ async function sharedPayload(): Promise<Uint8Array<ArrayBuffer>> {
       await unlink(rawTmp).catch(() => {});
     }
   })();
-  sharedGzPromise = p;
-  p.catch(() => { if (sharedGzPromise === p) sharedGzPromise = null; });
+  sharedCache = { binary, data: p };
+  p.catch(() => { if (sharedCache?.data === p) sharedCache = null; });
   return p;
 }
 
@@ -501,29 +510,51 @@ function sendGz(req: Request, gz: Uint8Array<ArrayBuffer>, contentType: string, 
   });
 }
 
+function validatedSeries(m: Meta, ends: Buffer, sums: Buffer): { ends: Uint32Array; sums: Float32Array } {
+  if (!m.finishedAt || !Number.isSafeInteger(m.steps) || m.steps <= 0 || !Number.isSafeInteger(m.window) || m.window <= 0 || m.batch <= 0) {
+    throw new HttpError(500, 'Invalid or unfinished recording');
+  }
+  const windows = Math.ceil(m.steps / m.window);
+  if (ends.byteLength !== windows * Uint32Array.BYTES_PER_ELEMENT || sums.byteLength !== windows * m.batch * Float32Array.BYTES_PER_ELEMENT) {
+    throw new HttpError(500, 'Incomplete reward series');
+  }
+  const endpoints = new Uint32Array(ends.buffer.slice(ends.byteOffset, ends.byteOffset + ends.byteLength));
+  for (let i = 0; i < windows; i++) {
+    if (endpoints[i] !== Math.min((i + 1) * m.window, m.steps)) throw new HttpError(500, 'Invalid reward endpoint');
+  }
+  return { ends: endpoints, sums: new Float32Array(sums.buffer.slice(sums.byteOffset, sums.byteOffset + sums.byteLength)) };
+}
+
 const summaries = new Map<string, { stamp: number; data: Promise<EncodedPayload> }>();
 async function summaryPayload(root: string): Promise<EncodedPayload> {
   const stamp = (await stat(join(root, ENGINE_FILES.meta))).mtimeMs;
   if (summaries.get(root)?.stamp === stamp) return summaries.get(root)!.data;
   const data = (async () => {
-    const [m, baselineText, ends, sums, hashes, health] = await Promise.all([
-      meta(root), readFile(join(root, JUDGE_FILE), 'utf8').catch(error => { if (missing(error)) return '{}'; throw error; }),
+    const m = await meta(root);
+    const [baselineText, ends, sums, hashes, health] = await Promise.all([
+      m.policy === 'oak' ? readFile(join(root, JUDGE_FILE), 'utf8') : '{}',
       ...[ENGINE_FILES.ends, ENGINE_FILES.rewardSum, ENGINE_FILES.hash, ENGINE_FILES.health].map(file => readFile(join(root, file))),
     ]);
     const bytes = (b: Buffer): ArrayBuffer => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
-    const endsU32 = new Uint32Array(bytes(ends!));
-    const sumsF32 = new Float32Array(bytes(sums!));
+    const series = validatedSeries(m, ends!, sums!);
+    const status = new Uint32Array(bytes(health!));
     const lanes = m.batch;
-    const windows = Math.min(endsU32.length, Math.floor(sumsF32.length / lanes));
-    const finalRate = new Float32Array(lanes).fill(NaN);
+    const finalRate = new Float32Array(lanes);
+    const offset = series.sums.length - lanes;
     for (let lane = 0; lane < lanes; lane++) {
-      for (let r = windows - 1; r >= 0; r--) {
-        const v = sumsF32[r * lanes + lane]!;
-        const step = endsU32[r] ?? 0;
-        if (step > 0 && Number.isFinite(v)) { finalRate[lane] = v / step; break; }
+      const total = series.sums[offset + lane]!;
+      if (!Number.isFinite(total) || status[lane] !== HEALTH_ALIVE) throw new HttpError(500, `Unhealthy lane ${lane}`);
+      finalRate[lane] = total / m.steps;
+    }
+    const links = JSON.parse(baselineText) as Baselines;
+    if (m.policy === 'oak') {
+      for (const policy of ['random', 'ppo', 'oracle'] as const) {
+        for (const { envId } of m.envSchedule) {
+          if (!links[policy]?.[envId]) throw new HttpError(500, `Missing ${policy} baseline for ${envId}`);
+        }
       }
     }
-    const packed = packSummary(m, JSON.parse(baselineText) as Baselines, endsU32.subarray(0, windows), finalRate, new BigUint64Array(bytes(hashes!)), new Uint32Array(bytes(health!)));
+    const packed = packSummary(m, links, series.ends, finalRate, new BigUint64Array(bytes(hashes!)), status);
     return encodePayload(new Uint8Array(packed));
   })();
   summaries.set(root, { stamp, data });
@@ -549,10 +580,8 @@ async function cachedRewardMatrix(root: string): Promise<RewardMatrix> {
       readFile(join(root, ENGINE_FILES.ends)),
       readFile(join(root, ENGINE_FILES.rewardSum)),
     ]);
-    const lanes = m.batch;
-    const windows = Math.min(Math.floor(ends.byteLength / 4), Math.floor(sumsBuf.byteLength / 4 / lanes));
-    const sums = new Float32Array(sumsBuf.buffer.slice(sumsBuf.byteOffset, sumsBuf.byteOffset + windows * lanes * 4));
-    return { m, windows, lanes, sums };
+    const series = validatedSeries(m, ends, sumsBuf);
+    return { m, windows: series.ends.length, lanes: m.batch, sums: series.sums };
   })();
   rewardMatrices.set(root, { stamp, data });
   data.catch(() => { if (rewardMatrices.get(root)?.data === data) rewardMatrices.delete(root); });
@@ -636,7 +665,7 @@ async function warmStartup(): Promise<void> {
   const root = join(BENCH, best);
   const [m, baselineText] = await Promise.all([
     cachedMeta(root),
-    readFile(join(root, JUDGE_FILE), 'utf8').catch(() => '{}'),
+    readFile(join(root, JUDGE_FILE), 'utf8'),
     summaryPayload(root),
   ]);
   if (!m || m.envSchedule.length === 0) return;
@@ -686,7 +715,7 @@ const server = Bun.serve({
     '/api/runs/:id/summary': async req => sendEncoded(req, await summaryPayload(await runRoot(req.params.id)), 'application/octet-stream', 'no-cache'),
     '/api/runs/:id/env/:envId': async req => sendEncoded(req, await envSeriesPayload(await runRoot(req.params.id), decodeURIComponent(req.params.envId)), 'application/octet-stream', 'public, max-age=3600'),
     '/api/runs/:id/replay/:lane': async req => bundleResponse(await runRoot(req.params.id), Number(req.params.lane)),
-    '/api/shared.bin': async req => sendGz(req, await sharedPayload(), 'application/octet-stream', 'public, max-age=31536000, immutable'),
+    '/api/shared.bin': async req => sendGz(req, await sharedPayload(), 'application/octet-stream', 'no-cache'),
     '/api/prewarm': {
       POST: async req => {
         const body = await req.json().catch(() => null) as { epoch?: number; items?: Array<{ runId?: string; lane?: number }> } | null;
