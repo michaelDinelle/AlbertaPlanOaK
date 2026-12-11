@@ -683,6 +683,7 @@ static void followJob(const char *dir, const char *self) {
     }
 }
 
+static const char *const CT[8] = {"control","navigation","memory","decision","prediction","world","games","puzzles"};
 typedef struct { const char *date, *era, *col; double sps, overall, axes[8]; } RadarStep;
 typedef struct { int seg; double u; } RFrame;
 typedef struct { int val, f0, f1; } RSpan;
@@ -720,8 +721,7 @@ static void emitSpanCss(FILE *f, char pfx, const RSpan *sp, int nSp, int nF, dou
     }
 }
 static void writeRadarSvg(FILE *f, const RadarStep *M, int nM, const size_t ac[9], const double axPpo[8], double ppoAll, double ppoSps, const char *best) {
-    static const char *const CT[8] = {"control","navigation","memory","decision","prediction","world","games","puzzles"};
-    RFrame fr[128]; int nF = 0;
+    RFrame fr[10 * (nM - 1) + 1]; int nF = 0;
     for (int seg = 0; seg < nM - 1; seg++) {
         int steps = seg < 8 ? 10 : 6;
         for (int st = 0; st < steps; st++) fr[nF++] = (RFrame){ seg, smoothD((double)st / (double)steps) };
@@ -734,8 +734,8 @@ static void writeRadarSvg(FILE *f, const RadarStep *M, int nM, const size_t ac[9
     double gx0 = 584.0, gx1 = 926.0, gy0 = 338.0, gy1 = 466.0;
     double trkX = 636.0, trkW = 224.0, zeroX = trkX + trkW * (0.25 / 1.25);
 
-    int ghostFirst[16]; for (int m = 0; m < nM - 1; m++) ghostFirst[m] = -1;
-    RSpan eraSp[32], rkSp[32]; int nEra = 0, nRk = 0;
+    int ghostFirst[nM]; for (int m = 0; m < nM - 1; m++) ghostFirst[m] = -1;
+    RSpan eraSp[nM], rkSp[2 * nM]; int nEra = 0, nRk = 0;
     for (int fi = 0; fi < nF; fi++) {
         int seg = fr[fi].seg; double u = fr[fi].u, tPos = (double)seg + u;
         int mg = seg + (u >= 0.95 ? 1 : 0);
@@ -769,11 +769,14 @@ static void writeRadarSvg(FILE *f, const RadarStep *M, int nM, const size_t ac[9
     }
     emitSpanCss(f, 'e', eraSp, nEra, nF, dt, dur);
     emitSpanCss(f, 'r', rkSp, nRk, nF, dt, dur);
+    if (nEra > 1) fputs(".e0{opacity:0}", f);
+    if (nRk > 1) fputs(".r0{opacity:0}", f);
+    fputs("@media(prefers-reduced-motion:reduce){*{animation:none!important}}", f);
     fputs("</style><defs><clipPath id=\"sc\"><rect x=\"566\" y=\"325\" width=\"360\" height=\"150\" class=\"sp\"/></clipPath></defs>", f);
 
     fputs("<rect width=\"960\" height=\"520\" fill=\"#ffffff\"/>", f);
     fputs("<text x=\"34\" y=\"38\" font-size=\"22\" font-weight=\"700\">OaK Evolution</text>", f);
-    fprintf(f, "<text x=\"34\" y=\"57\" font-size=\"12\" class=\"s\">245 environments \xc2\xb7 32 seeds \xc2\xb7 1M steps \xc2\xb7 Random = 0, Oracle = 1 \xc2\xb7 best %.9s</text>", best);
+    fprintf(f, "<text x=\"34\" y=\"57\" font-size=\"12\" class=\"s\">245 environments \xc2\xb7 32 seeds \xc2\xb7 1M steps \xc2\xb7 final 100k aligned to windows \xc2\xb7 Random = 0, Oracle = 1 \xc2\xb7 best %.9s</text>", best);
     for (int i = 1; i <= 3; i++) fprintf(f, "<circle cx=\"%.0f\" cy=\"%.0f\" r=\"%.1f\" fill=\"none\" stroke=\"#d4dbe4\" stroke-dasharray=\"2 4\"/>", cx, cy, R * (0.25 * i - lo) / sp);
     fprintf(f, "<circle cx=\"%.0f\" cy=\"%.0f\" r=\"%.1f\" fill=\"none\" stroke=\"#e88152\" stroke-width=\"1.8\" stroke-dasharray=\"3 4\"/>", cx, cy, R * (-lo) / sp);
     fprintf(f, "<circle cx=\"%.0f\" cy=\"%.0f\" r=\"%.1f\" fill=\"none\" stroke=\"#52a96a\" stroke-width=\"1.8\" stroke-dasharray=\"7 5\"/>", cx, cy, R * (1.0 - lo) / sp);
@@ -850,10 +853,10 @@ static void writeRadarSvg(FILE *f, const RadarStep *M, int nM, const size_t ac[9
     }
     for (int i = 0; i < nM - 1; i++) fprintf(f, "<circle cx=\"%.1f\" cy=\"%.1f\" r=\"2.6\" fill=\"%s\"/>", spsXPos((double)i, gx0, gx1, nM - 1), spsYPos(M[i].sps, gy0, gy1), M[i].col);
     fputs("</g>", f);
-    static const int XT[4] = { 0, 4, 6, 12 };
-    static const char *const XL[4] = { "Apr", "Jul", "Sep", "Nov" };
-    static const char *const XA[4] = { "start", "middle", "middle", "end" };
-    for (int i = 0; i < 4; i++) fprintf(f, "<text x=\"%.1f\" y=\"482\" font-size=\"11\" fill=\"#647084\" text-anchor=\"%s\">%s</text>", spsXPos((double)XT[i], gx0, gx1, nM - 1), XA[i], XL[i]);
+    const int XT[] = { 0, 4, 6, 9, nM - 1 };
+    static const char *const XL[] = { "Apr", "Jul", "Sep", "Nov", "Dec" };
+    static const char *const XA[] = { "start", "middle", "middle", "middle", "end" };
+    for (size_t i = 0; i < sizeof XT / sizeof XT[0]; i++) fprintf(f, "<text x=\"%.1f\" y=\"482\" font-size=\"11\" fill=\"#647084\" text-anchor=\"%s\">%s</text>", spsXPos((double)XT[i], gx0, gx1, nM - 1), XA[i], XL[i]);
 
     for (int fi = 0; fi < nF; fi++) {
         int seg = fr[fi].seg; double u = fr[fi].u;
@@ -881,8 +884,8 @@ static void writeRadarSvg(FILE *f, const RadarStep *M, int nM, const size_t ac[9
     fputs("</svg>\n", f);
 }
 static void cmdRadar(void) {
-    static const char *const CT[8] = {"control","navigation","memory","decision","prediction","world","games","puzzles"}, *const PN[3] = {"oracle","ppo","random"};
-    static const RadarStep HIST[12] = {
+    static const char *const PN[3] = {"oracle","ppo","random"};
+    static const RadarStep HIST[] = {
         {"Apr 8, 2026", "Meta \xc2\xb7 Muse Spark", "#ec4899", 650.0, -0.007129341102548437, {0.0011315957168112972, -0.031028943885240884, 0.008656356354805715, -0.3249959927888051, 0.09032891951316875, -0.03752877416184193, 0.07359881728158509, 0.1052759174122809}},
         {"Apr 14, 2026", "GPT-5.4", "#10b981", 1017.0, -0.05791076137249011, {-0.2799973824460771, 0.07057204820702828, -0.07109855935228099, -0.367457128558879, 0.02151400042736986, -0.046011431544395825, 0.07901203197562938, 0.10510537737064021}},
         {"Apr 19, 2026", "Opus 4.7 \xc2\xb7 Cursor", "#f59e0b", 1615.0, -0.02746495871866456, {-0.061247958873323044, 0.010938548455731598, -0.03253135649543435, -0.2629677251566249, -0.030850871293586653, 0.028133422054828914, 0.049025188890840225, 0.07678602145736751}},
@@ -894,8 +897,10 @@ static void cmdRadar(void) {
         {"Nov 19, 2026", "Gemini Neon", "#3b82f6", 7205505.0, 0.539272, {0.646482, 0.591000, 0.570126, 0.888579, 0.849090, 0.297459, 0.267014, 0.384115}},
         {"Nov 20, 2026", "Gemini Neon", "#3b82f6", 8636290.0, 0.546266, {0.657170, 0.617924, 0.600044, 0.886205, 0.851351, 0.298010, 0.263160, 0.381700}},
         {"Nov 20, 2026", "Gemini Neon", "#3b82f6", 9325948.0, 0.552383, {0.672955, 0.619074, 0.607066, 0.887465, 0.848672, 0.302466, 0.272424, 0.383059}},
-        {"Nov 20, 2026", "Gemini Neon", "#3b82f6", 11725835.0, 0.555341, {0.692757, 0.619074, 0.607066, 0.887465, 0.848877, 0.302466, 0.273073, 0.383053}}
+        {"Nov 20, 2026", "Gemini Neon", "#3b82f6", 11725835.0, 0.555341, {0.692757, 0.619074, 0.607066, 0.887465, 0.848877, 0.302466, 0.273073, 0.383053}},
+        {"Nov 21, 2026", "Gemini Neon", "#3b82f6", 12197512.863, 0.5559800397366652, {0.6927573851102649, 0.6243956582111366, 0.6051892855762316, 0.8877230466056998, 0.851861989293629, 0.3024661016914101, 0.27307342473237917, 0.3830650126651776}}
     };
+    enum { HISTORY = sizeof HIST / sizeof HIST[0] };
     char *best = readLine(pf("%s/best", REPO)); Rec *oak = loadRec(pf("%s/%s", BENCH, best)); JV *lk = jFile(pf("%s/%s/baselines.json", BENCH, best)); RCache rc = {0};
     char *ea[] = { pf("%s/%s/oak", BENCH, best),"envs",NULL }, *eo = NULL; if (runProc(ea, REPO, &eo, 1, false)) die("envs"); JV *cj = jParse(eo); free(eo);
     size_t ne = oak->nBlk; struct { char env[96], cat[32]; double m[4]; } *rs = xcal(ne, sizeof *rs); double sps[4] = { oak->sps, 0, 0, 0 };
@@ -910,22 +915,24 @@ static void cmdRadar(void) {
     for (size_t e = 0u; e < ne; e++) { double den = rs[e].m[1] - rs[e].m[3], nm[4]; for (int a = 0; a < 4; a++) nm[a] = (rs[e].m[a] - rs[e].m[3]) / den; int ci = 0; while (ci < 8 && strcmp(rs[e].cat, CT[ci])) ci++; ac[ci]++; ac[8]++; for (int a = 0; a < 4; a++) { ax[ci][a] += nm[a]; ax[8][a] += nm[a]; } }
     for (int g = 0; g < 9; g++) for (int a = 0; a < 4; a++) ax[g][a] /= (double)ac[g];
     for (int i = 0; i < 8; i++) axPpo[i] = ax[i][2];
-    RadarStep M[13]; for (int i = 0; i < 12; i++) M[i] = HIST[i];
-    M[12] = (RadarStep){ "Current best", "Gemini Neon", "#3b82f6", sps[0], ax[8][0], {0} };
-    for (int i = 0; i < 8; i++) M[12].axes[i] = ax[i][0];
+    RadarStep M[HISTORY + 1];
+    memcpy(M, HIST, sizeof HIST);
+    const int current = HISTORY;
+    M[current] = (RadarStep){ "Current best", "Codex \xc2\xb7 GPT 6.3 Astra", "#14b8a6", sps[0], ax[8][0], {0} };
+    for (int i = 0; i < 8; i++) M[current].axes[i] = ax[i][0];
     char *svg = xdup(pf("%s/oak-performance-radar.svg", REPO)), *tmpSvg = xdup(pf("%s/.oak-performance-radar.%d.svg", REPO, (int)getpid()));
     FILE *sf = fopen(tmpSvg, "wb"); if (!sf) { free(tmpSvg); free(svg); die("radar svg"); }
-    writeRadarSvg(sf, M, 13, ac, axPpo, ax[8][2], sps[2], best);
+    writeRadarSvg(sf, M, current + 1, ac, axPpo, ax[8][2], sps[2], best);
     if (fclose(sf) || rename(tmpSvg, svg)) { unlink(tmpSvg); free(tmpSvg); free(svg); die("rename svg"); }
     free(tmpSvg); free(svg);
     char rmP[PATH_MAX]; snprintf(rmP, sizeof rmP, "%s/README.md", REPO); char *rm = readAll(rmP, NULL);
     const char *mk = "<details>\n<summary>For Agents</summary>\n", *hd = strstr(rm, mk); if (!hd) die("README");
     FILE *rf = fopen(rmP, "wb"); if (!rf) die("README");
     fwrite(rm, 1u, (size_t)(hd - rm) + strlen(mk), rf);
-    fprintf(rf, "\n### OaK evolution\n\nNormalized score `(agent - random) / (oracle - random)` across all %zu environments (32 seeds x 1M steps, final 100k terminal window; current best `%.7s`). Categories: ", ne, best);
+    fprintf(rf, "\n### OaK evolution\n\nNormalized score `(agent - random) / (oracle - random)` across all %zu environments (32 seeds x 1M steps, final 100k aligned to recording windows, current best `%.7s`). Categories: ", ne, best);
     for (int i = 0; i < 8; i++) fprintf(rf, "%s`%s` (n=%zu)", i ? ", " : "", CT[i], ac[i]);
     fputs(".\n\n| Date | Model | Steps/s | Overall | Control | Navigation | Memory | Decision | Prediction | World | Games | Puzzles |\n|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n", rf);
-    for (int i = 0; i < 13; i++) {
+    for (int i = 0; i <= current; i++) {
         fprintf(rf, "| %s | %s | %s | %.4f", M[i].date, M[i].era, fmtCommas(M[i].sps), M[i].overall);
         for (int c = 0; c < 8; c++) fprintf(rf, " | %.4f", M[i].axes[c]);
         fputs(" |\n", rf);

@@ -1,5 +1,5 @@
 import type { EnvDescriptor } from '../data/envs';
-import type { Policy } from '../data/layout';
+import { HEALTH_ALIVE, POLICIES, type Policy } from '../data/layout';
 import type { TapeHeader } from '../data/replay';
 import { sceneOf } from '../scenes/table';
 import { blockOf, deriveBlock, frameOf } from '../sim/events';
@@ -33,6 +33,7 @@ interface OakWasm {
 interface SlotInfo {
   slot: number;
   key: string;
+  expectedHash: bigint;
   complete: boolean;
   loadedSteps: number;
   bytes: number;
@@ -145,6 +146,10 @@ async function ensureSharedIfSlow(envId: string): Promise<void> {
 }
 
 const slots: (SlotInfo | null)[] = Array.from({ length: MAX_SLOTS }, () => null);
+
+function completedSlot(key: string, hash: bigint): SlotInfo | undefined {
+  return slots.find((s): s is SlotInfo => !!s && s.key === key && s.complete && s.expectedHash === hash);
+}
 let lruClock = 0;
 
 function totalSlotBytes(): number {
@@ -458,6 +463,7 @@ async function streamBundleIntoSlot(
   w: OakWasm,
   slot: number,
   url: string,
+  target: Pick<PrefetchItem, 'envId' | 'seed' | 'policy' | 'horizon'>,
   expectedHash: bigint,
   signal: AbortSignal,
   restoreActiveSlot: () => void,
@@ -496,6 +502,10 @@ async function streamBundleIntoSlot(
           const dv = new DataView(q.buf.buffer, q.buf.byteOffset + q.head, HEADER_BYTES);
           if (dv.getUint32(0, true) !== BUNDLE_MAGIC) throw new Error('Invalid bundle magic');
           horizon = dv.getUint32(16, true);
+          if (dv.getUint32(4, true) !== resolveEnvNumId(w, target.envId) || POLICIES[dv.getUint32(8, true)] !== target.policy ||
+              dv.getUint32(12, true) !== target.seed || horizon !== target.horizon || dv.getBigUint64(48, true) !== expectedHash) {
+            throw new Error('Replay does not match the requested recording');
+          }
           width = dv.getUint32(20, true);
           controls = dv.getUint32(24, true);
           keyStride = dv.getUint32(40, true);
@@ -552,8 +562,9 @@ async function streamBundleIntoSlot(
           if (q.length < FOOTER_BYTES) break;
           const dv = new DataView(q.buf.buffer, q.buf.byteOffset + q.head, FOOTER_BYTES);
           if (dv.getUint32(0, true) !== FOOTER_MAGIC) throw new Error('Invalid bundle footer');
-          const actualHash = (BigInt(dv.getUint32(8, true)) << 32n) | BigInt(dv.getUint32(4, true));
-          if (expectedHash !== 0n && actualHash !== expectedHash) {
+          if (dv.getUint32(12, true) !== HEALTH_ALIVE || loadedSteps !== horizon) throw new Error('Incomplete or unhealthy replay');
+          const actualHash = dv.getBigUint64(4, true);
+          if (actualHash !== expectedHash) {
             throw new Error(`Reward hash mismatch (${actualHash.toString(16)} != ${expectedHash.toString(16)})`);
           }
           q.consume(FOOTER_BYTES);
@@ -589,13 +600,15 @@ async function drainPrefetch(w: OakWasm): Promise<void> {
     while (prefetchQueue.length > 0) {
       if (activeAbort || nextWantedBlock() >= 0) break;
       const item = prefetchQueue.shift()!;
-      if (slots.some(s => s && s.key === item.key && s.complete)) continue;
+      const expected = BigInt(`0x${item.expectedHash}`);
+      if (completedSlot(item.key, expected)) continue;
       const ctrl = new AbortController();
       prefetchAbort = ctrl;
       const slot = allocSlot(w, currentSlot);
       const entry: SlotInfo = {
         slot,
         key: item.key,
+        expectedHash: expected,
         complete: false,
         loadedSteps: 0,
         bytes: 0,
@@ -613,11 +626,11 @@ async function drainPrefetch(w: OakWasm): Promise<void> {
         await ensureSharedIfSlow(item.envId);
         if (ctrl.signal.aborted) { if (slots[slot] === entry) freeSlot(w, slot); break; }
         const url = `/api/runs/${encodeURIComponent(item.runId)}/replay/${item.lane}`;
-        const expected = BigInt(`0x${item.expectedHash}`);
         const res = await streamBundleIntoSlot(
           w,
           slot,
           url,
+          item,
           expected,
           ctrl.signal,
           () => { if (currentSlot >= 0) w.wasm_slot_select(currentSlot); },
@@ -637,6 +650,7 @@ async function drainPrefetch(w: OakWasm): Promise<void> {
         slots[slot] = {
           slot,
           key: item.key,
+          expectedHash: expected,
           complete: true,
           loadedSteps: res.horizon,
           bytes,
@@ -740,7 +754,7 @@ self.onmessage = async (event: MessageEvent) => {
   }
   if (msg.type === 'prefetch_front') {
     const item = msg.item as PrefetchItem | undefined;
-    if (!item || slots.some(s => s && s.key === item.key && s.complete)) return;
+    if (!item || completedSlot(item.key, BigInt(`0x${item.expectedHash}`))) return;
     prefetchQueue = [item, ...prefetchQueue.filter(i => i.key !== item.key)].slice(0, 6);
     if (!activeAbort && nextWantedBlock() < 0) {
       const w = await getWasm();
@@ -815,7 +829,7 @@ self.onmessage = async (event: MessageEvent) => {
       await ensureSharedIfSlow(environment.envId);
       if (opId !== currentOpId) return;
 
-      const warm = slots.find(s => s && s.key === key && s.complete);
+      const warm = completedSlot(key, expectedHash);
       if (warm) {
         warm.lastUsed = ++lruClock;
         currentSlot = warm.slot;
@@ -857,6 +871,7 @@ self.onmessage = async (event: MessageEvent) => {
       myEntry = {
         slot,
         key,
+        expectedHash,
         complete: false,
         loadedSteps: 0,
         bytes: 0,
@@ -879,6 +894,7 @@ self.onmessage = async (event: MessageEvent) => {
         w,
         slot,
         url,
+        { envId: environment.envId, seed, policy, horizon },
         expectedHash,
         ctrl.signal,
         () => { if (opId === currentOpId) w.wasm_slot_select(slot); },
@@ -915,6 +931,7 @@ self.onmessage = async (event: MessageEvent) => {
       slots[slot] = {
         slot,
         key,
+        expectedHash,
         complete: true,
         loadedSteps: res.horizon,
         bytes,

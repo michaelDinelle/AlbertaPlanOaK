@@ -183,7 +183,7 @@ export function App() {
       return {
         runId: rec.id,
         lane: targetLane,
-        key: bundleKey(envDesc.envId, policy, targetSeed, rec.meta.steps),
+        key: bundleKey(rec.id, envDesc.envId, policy, targetSeed, rec.meta.steps, rec.hash[targetLane]!),
         envId: envDesc.envId,
         policy,
         seed: targetSeed,
@@ -263,7 +263,7 @@ export function App() {
       boostBundle({
         runId: bRec.id,
         lane: chosenLane,
-        key: bundleKey(envDesc.envId, policy, chosenSeed, bRec.meta.steps),
+        key: bundleKey(bRec.id, envDesc.envId, policy, chosenSeed, bRec.meta.steps, bRec.hash[chosenLane]!),
         envId: envDesc.envId,
         policy,
         seed: chosenSeed,

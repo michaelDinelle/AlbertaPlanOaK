@@ -21,7 +21,7 @@ Recorded on a binned M4 Max.
 
 ### OaK evolution
 
-Normalized score `(agent - random) / (oracle - random)` across all 245 environments (32 seeds x 1M steps, final 100k terminal window; current best `e72b4a8`). Categories: `control` (n=34), `navigation` (n=25), `memory` (n=33), `decision` (n=30), `prediction` (n=26), `world` (n=13), `games` (n=71), `puzzles` (n=13).
+Normalized score `(agent - random) / (oracle - random)` across all 245 environments (32 seeds x 1M steps, final 100k aligned to recording windows, current best `5a4410c`). Categories: `control` (n=34), `navigation` (n=25), `memory` (n=33), `decision` (n=30), `prediction` (n=26), `world` (n=13), `games` (n=71), `puzzles` (n=13).
 
 | Date | Model | Steps/s | Overall | Control | Navigation | Memory | Decision | Prediction | World | Games | Puzzles |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -37,12 +37,13 @@ Normalized score `(agent - random) / (oracle - random)` across all 245 environme
 | Nov 20, 2026 | Gemini Neon | 8,636,290 | 0.5463 | 0.6572 | 0.6179 | 0.6000 | 0.8862 | 0.8514 | 0.2980 | 0.2632 | 0.3817 |
 | Nov 20, 2026 | Gemini Neon | 9,325,948 | 0.5524 | 0.6730 | 0.6191 | 0.6071 | 0.8875 | 0.8487 | 0.3025 | 0.2724 | 0.3831 |
 | Nov 20, 2026 | Gemini Neon | 11,725,835 | 0.5553 | 0.6928 | 0.6191 | 0.6071 | 0.8875 | 0.8489 | 0.3025 | 0.2731 | 0.3831 |
-| Current best | Gemini Neon | 12,197,513 | 0.5560 | 0.6928 | 0.6244 | 0.6052 | 0.8877 | 0.8519 | 0.3025 | 0.2731 | 0.3831 |
+| Nov 21, 2026 | Gemini Neon | 12,197,513 | 0.5560 | 0.6928 | 0.6244 | 0.6052 | 0.8877 | 0.8519 | 0.3025 | 0.2731 | 0.3831 |
+| Current best | Codex · GPT 6.3 Astra | 12,828,237 | 0.5560 | 0.6928 | 0.6244 | 0.6052 | 0.8877 | 0.8519 | 0.3025 | 0.2731 | 0.3831 |
 | Baseline | PPO | 4,014,458 | 0.4417 | 0.6329 | 0.2835 | 0.4162 | 0.6772 | 0.7311 | 0.2447 | 0.2831 | 0.2514 |
 | Baseline | Oracle | 69,938,847 | 1.0000 | 1.0000 | 1.0000 | 1.0000 | 1.0000 | 1.0000 | 1.0000 | 1.0000 | 1.0000 |
 | Baseline | Random | 253,157,592 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 |
 
-### Best recording (`e72b4a8`)
+### Best recording (`5a4410c`)
 
 | Environment | Category | OaK | Oracle | Random | PPO | Score |
 |---|---|---:|---:|---:|---:|---:|
