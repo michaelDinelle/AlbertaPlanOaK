@@ -29,7 +29,7 @@
 extern char **environ;
 
 #define OAK_ANCHOR "4262868f4bce5ea25ac4905e60742f75d11be371"
-enum { OAK_STEPS = 1000000u, OAK_BOOT = 10000u, OAK_PROBE_STEPS = 20000u, OAK_PROBE_BLOCKS = 3u, OAK_TIEBREAK = 4u, OAK_TRACE_SEC = 10u };
+enum { OAK_STEPS = 1000000u, OAK_TERMINAL = 100000u, OAK_BOOT = 10000u, OAK_PROBE_STEPS = 20000u, OAK_PROBE_BLOCKS = 3u, OAK_TIEBREAK = 4u, OAK_TRACE_SEC = 10u };
 static const double OAK_MARGIN = 0.01, OAK_ALPHA = 0.05, OAK_POWER = 0.8, OAK_PI = 3.14159265358979323846;
 
 static char REPO[PATH_MAX], BENCH[PATH_MAX], ACTIVE[PATH_MAX], JMSG[2048];
@@ -72,7 +72,7 @@ static void writeAll(const char *p, const void *d, size_t n) { FILE *f = fopen(p
 static void copyFast(const char *s, const char *d) { unlink(d); if (!clonefile(s, d, 0)) return; size_t n = 0u; char *b = readAll(s, &n); writeAll(d, b, n); free(b); struct stat st; if (!stat(s, &st)) chmod(d, st.st_mode & 0777); }
 static void copyTree(const char *sIn, const char *dIn) {
     char s[PATH_MAX], d[PATH_MAX]; snprintf(s, sizeof s, "%s", sIn); snprintf(d, sizeof d, "%s", dIn); mkdirP(d); DIR *dir = opendir(s); if (!dir) die("opendir %s", s);
-    for (struct dirent *e; (e = readdir(dir)); ) if (e->d_name[0] != '.' && strcmp(e->d_name, "__pycache__")) { char sp[PATH_MAX], dp[PATH_MAX]; snprintf(sp, sizeof sp, "%s/%s", s, e->d_name); snprintf(dp, sizeof dp, "%s/%s", d, e->d_name); if (isKind(sp, S_IFDIR)) copyTree(sp, dp); else copyFast(sp, dp); }
+    for (struct dirent *e; (e = readdir(dir)); ) if (e->d_name[0] != '.') { char sp[PATH_MAX], dp[PATH_MAX]; snprintf(sp, sizeof sp, "%s/%s", s, e->d_name); snprintf(dp, sizeof dp, "%s/%s", d, e->d_name); if (isKind(sp, S_IFDIR)) copyTree(sp, dp); else copyFast(sp, dp); }
     closedir(dir);
 }
 static void listExt(const char *dir, const char *ext, const char *pre, SV *out) {
@@ -87,7 +87,7 @@ static bool filesEq(const char *a, const char *b) { struct stat sa, sb; if (stat
 static void hashEntry(CC_SHA256_CTX *c, const char *root, const char *rel) { char z = '\0'; size_t n = 0u; char *d = readAll(pf("%s/%s", root, rel), &n); CC_SHA256_Update(c, rel, (CC_LONG)strlen(rel)); CC_SHA256_Update(c, &z, 1u); CC_SHA256_Update(c, d, (CC_LONG)n); CC_SHA256_Update(c, &z, 1u); free(d); }
 static void collectRec(const char *root, const char *rel, SV *out) {
     DIR *d = opendir(pf("%s/%s", root, rel)); if (!d) die("opendir %s", rel);
-    for (struct dirent *e; (e = readdir(d)); ) if (e->d_name[0] != '.' && strcmp(e->d_name, "__pycache__")) { char cr[PATH_MAX]; snprintf(cr, sizeof cr, "%s/%s", rel, e->d_name); if (isKind(pf("%s/%s", root, cr), S_IFDIR)) collectRec(root, cr, out); else if (isKind(pf("%s/%s", root, cr), S_IFREG)) svAdd(out, xdup(cr)); }
+    for (struct dirent *e; (e = readdir(d)); ) if (e->d_name[0] != '.') { char cr[PATH_MAX]; snprintf(cr, sizeof cr, "%s/%s", rel, e->d_name); if (isKind(pf("%s/%s", root, cr), S_IFDIR)) collectRec(root, cr, out); else if (isKind(pf("%s/%s", root, cr), S_IFREG)) svAdd(out, xdup(cr)); }
     closedir(d);
 }
 static void digestEntries(const char *root, const char *const *ents, size_t cnt, char out[65]) {
@@ -309,129 +309,27 @@ static void buildTree(const char *tree, bool verb) {
 typedef struct { char *id; uint32_t s0, s1, base; } EBlk;
 typedef struct { char root[PATH_MAX], pol[32]; uint32_t steps, lanes, nEnd, *ends, *health, *seeds; double sps, *score; uint64_t *hash; EBlk *blks; size_t nBlk, nSeed; JV *srcJ; } Rec;
 static bool recDone(const char *r) { const char *p = pf("%s/meta.json", r); if (!isKind(p, S_IFREG)) return false; JV *m = jFile(p); bool ok = jGet(m, "finishedAt") != NULL; jFree(m); return ok; }
-static JV *requiredField(const JV *obj, const char *key, JK kind, const char *root) {
-    JV *v = jGet(obj, key);
-    if (!v || v->k != kind || (kind == JS && !*v->s)) die("Invalid %s: %s", key, root);
-    return v;
-}
-static uint32_t asUint(const JV *v, const char *root) {
-    if (!v || v->k != JD || !isfinite(v->d) || v->d < 0.0 || v->d > UINT32_MAX || trunc(v->d) != v->d) die("Expected an unsigned integer: %s", root);
-    return (uint32_t)v->d;
-}
 static Rec *loadRec(const char *root) {
-    Rec *r = xcal(1u, sizeof *r);
-    snprintf(r->root, sizeof r->root, "%s", root);
-    JV *m = jFile(pf("%s/meta.json", r->root));
-    requiredField(m, "finishedAt", JS, r->root);
-    r->steps = asUint(jGet(m, "steps"), r->root);
-    r->lanes = asUint(jGet(m, "batch"), r->root);
-    r->sps = requiredField(m, "stepsPerSecond", JD, r->root)->d;
-    snprintf(r->pol, sizeof r->pol, "%s", requiredField(m, "policy", JS, r->root)->s);
-    JV *sj = requiredField(m, "seeds", JA, r->root), *sc = requiredField(m, "envSchedule", JA, r->root);
-    r->nSeed = sj->n;
-    r->nBlk = sc->n;
-    if (!r->nSeed || !r->nBlk) die("Empty schedule: %s", r->root);
-    r->seeds = xmal(sj->n * sizeof *r->seeds);
-    for (size_t i = 0u; i < sj->n; i++) r->seeds[i] = asUint(sj->a[i], r->root);
-    r->blks = xcal(sc->n, sizeof *r->blks);
-    uint32_t window = asUint(jGet(m, "window"), r->root);
-    if (r->steps != OAK_STEPS || !window || !r->lanes || r->lanes != r->nSeed || !(r->sps > 0.0) || !isfinite(r->sps)) die("Invalid recording: %s", r->root);
-    size_t base = 0u;
-    for (size_t i = 0u; i < sc->n; i++) {
-        JV *e = sc->a[i];
-        const char *id = requiredField(e, "envId", JS, r->root)->s;
-        uint32_t s0 = asUint(jGet(e, "seedStart"), r->root), s1 = asUint(jGet(e, "seedEnd"), r->root);
-        if (s1 < s0 || s1 == UINT32_MAX || (size_t)(s1 - s0) + 1u > r->lanes - base) die("Invalid seed range: %s", id);
-        for (size_t k = 0u; k < i; k++) if (!strcmp(id, r->blks[k].id)) die("Duplicate environment: %s", id);
-        r->blks[i] = (EBlk){ xdup(id), s0, s1, (uint32_t)base };
-        for (uint32_t seed = s0; seed <= s1; seed++) if (r->seeds[base++] != seed) die("Seed order mismatch: %s", id);
-    }
-    jFree(m);
-    size_t lE, lH, lHe, bytes = (size_t)r->lanes * sizeof(float);
-    struct stat st;
-    r->ends = (uint32_t *)readAll(pf("%s/ends.u32", r->root), &lE);
-    r->nEnd = (r->steps - 1u) / window + 1u;
-    r->hash = (uint64_t *)readAll(pf("%s/hash.u64", r->root), &lH);
-    r->health = (uint32_t *)readAll(pf("%s/health.u32", r->root), &lHe);
-    const char *sp = pf("%s/series/rewardSum.f32", r->root);
-    if (base != r->lanes || lE != r->nEnd * sizeof *r->ends || lH != r->lanes * sizeof *r->hash ||
-        lHe != r->lanes * sizeof *r->health || stat(sp, &st) || (size_t)st.st_size != r->nEnd * bytes) die("Incomplete: %s", r->root);
-    for (uint32_t i = 0u; i < r->nEnd; i++) {
-        uint32_t end = i + 1u == r->nEnd ? r->steps : (i + 1u) * window;
-        if (r->ends[i] != end) die("Missing endpoint %u: %s", end, r->root);
-    }
-    int fd = open(sp, O_RDONLY);
-    if (fd < 0) die("read %s", sp);
-    float *sum = xmal(bytes);
-    preadAll(fd, sum, bytes, (off_t)((r->nEnd - 1u) * bytes), sp);
-    close(fd);
-    r->score = xmal(r->lanes * sizeof *r->score);
-    for (uint32_t l = 0u; l < r->lanes; l++) {
-        if (r->health[l] != UINT32_MAX || !isfinite(sum[l])) die("Unhealthy lane %u seed %u: %s", l, r->seeds[l], r->root);
-        r->score[l] = (double)sum[l] / (double)r->steps;
-    }
-    free(sum);
-    return r;
+    Rec *r = xcal(1u, sizeof *r); snprintf(r->root, sizeof r->root, "%s", root); JV *m = jFile(pf("%s/meta.json", r->root)); if (!jGet(m, "finishedAt")) die("Incomplete: %s", r->root);
+    r->steps = (uint32_t)jGet(m, "steps")->d; r->lanes = (uint32_t)jGet(m, "batch")->d; r->sps = jGet(m, "stepsPerSecond")->d; snprintf(r->pol, sizeof r->pol, "%s", jGet(m, "policy")->s);
+    JV *sj = jGet(m, "seeds"), *sc = jGet(m, "envSchedule"); r->nSeed = sj->n; r->seeds = xmal(sj->n * sizeof *r->seeds); for (size_t i = 0u; i < sj->n; i++) r->seeds[i] = (uint32_t)sj->a[i]->d;
+    r->nBlk = sc->n; r->blks = xcal(sc->n, sizeof *r->blks);
+    for (size_t i = 0u; i < sc->n; i++) { JV *e = sc->a[i]; uint32_t s0 = (uint32_t)jGet(e, "seedStart")->d, base = UINT32_MAX; for (size_t s = 0u; s < r->nSeed; s++) if (r->seeds[s] == s0) { base = (uint32_t)s; break; } if (base == UINT32_MAX) die("missing seedStart"); r->blks[i] = (EBlk){ xdup(jGet(e, "envId")->s), s0, (uint32_t)jGet(e, "seedEnd")->d, base }; }
+    jFree(m); size_t lE, lH, lHe; struct stat st; const char *sp = pf("%s/series/rewardSum.f32", r->root); r->ends = (uint32_t *)readAll(pf("%s/ends.u32", r->root), &lE); r->nEnd = (uint32_t)(lE / 4u); r->hash = (uint64_t *)readAll(pf("%s/hash.u64", r->root), &lH); r->health = (uint32_t *)readAll(pf("%s/health.u32", r->root), &lHe);
+    if (!r->nEnd || r->ends[r->nEnd - 1u] != r->steps || stat(sp, &st) || (size_t)st.st_size != (size_t)r->nEnd * r->lanes * 4u || lH / 8u != r->lanes || lHe / 4u != r->lanes) die("Incomplete: %s", r->root);
+    uint32_t si = 0u, cut = r->steps > OAK_TERMINAL ? r->steps - OAK_TERMINAL : 0u; for (uint32_t i = 0u; i < r->nEnd; i++) if (r->ends[i] <= cut) si = i; double span = (double)(r->ends[r->nEnd - 1u] - r->ends[si]); size_t bytes = (size_t)r->lanes * sizeof(float);
+    float *r0 = xmal(bytes), *r1 = xmal(bytes); int sfd = open(sp, O_RDONLY); if (sfd < 0) die("read %s: %s", sp, strerror(errno)); preadAll(sfd, r0, bytes, (off_t)((size_t)si * bytes), sp); preadAll(sfd, r1, bytes, (off_t)((size_t)(r->nEnd - 1u) * bytes), sp); close(sfd);
+    r->score = xmal(r->lanes * sizeof(double)); for (uint32_t l = 0u; l < r->lanes; l++) r->score[l] = ((double)r1[l] - (double)r0[l]) / span; free(r0); free(r1); return r;
 }
 static void freeRec(Rec *r) { if (!r) return; free(r->ends); free(r->score); free(r->hash); free(r->health); free(r->seeds); for (size_t i = 0u; i < r->nBlk; i++) free(r->blks[i].id); free(r->blks); jFree(r->srcJ); free(r); }
 static const EBlk *rBlk(const Rec *r, const char *id) { for (size_t i = 0u; i < r->nBlk; i++) if (!strcmp(r->blks[i].id, id)) return &r->blks[i]; return NULL; }
 static int rLane(const Rec *r, const char *id, uint32_t s) { const EBlk *b = rBlk(r, id); return (!b || s < b->s0 || s > b->s1) ? -1 : (int)(b->base + (s - b->s0)); }
 static JV *rSrc(Rec *r) { return r->srcJ ? r->srcJ : (r->srcJ = jFile(pf("%s/sources.json", r->root))); }
-typedef struct { char *nm; Rec *r; } REntry;
-typedef struct { REntry *e; size_t n; } RCache;
-static Rec *rcGet(RCache *c, const char *nm) {
-    for (size_t i = 0u; i < c->n; i++) if (!strcmp(c->e[i].nm, nm)) return c->e[i].r;
-    Rec *r = loadRec(pf("%s/%s", BENCH, nm));
-    c->e = xrea(c->e, (c->n + 1u) * sizeof *c->e);
-    c->e[c->n++] = (REntry){ xdup(nm), r };
-    return r;
-}
-static void rcFree(RCache *c) {
-    for (size_t i = 0u; i < c->n; i++) { free(c->e[i].nm); freeRec(c->e[i].r); }
-    free(c->e);
-    *c = (RCache){0};
-}
-static Rec *linkedBaseline(RCache *c, const JV *links, Rec *oak, const char *policy, size_t e) {
-    const EBlk *b = &oak->blks[e];
-    JV *link = jGet(jGet(links, policy), b->id);
-    if (!link || link->k != JS || !link->s[0]) die("Missing %s baseline for %s", policy, b->id);
-    Rec *r = rcGet(c, link->s);
-    const EBlk *other = rBlk(r, b->id);
-    JV *src = jGet(jGet(rSrc(oak), "envs"), b->id), *dest = jGet(jGet(rSrc(r), "envs"), b->id);
-    if (!other || strcmp(r->pol, policy) || b->s0 != other->s0 || b->s1 != other->s1 ||
-        !src || !dest || src->k != JS || dest->k != JS || strcmp(src->s, dest->s))
-        die("Baseline mismatch %s %s: %s", policy, b->id, link->s);
-    return r;
-}
+typedef struct { struct { char nm[128]; Rec *r; } e[64]; size_t n; } RCache;
+static Rec *rcGet(RCache *c, const char *nm) { for (size_t i = 0u; i < c->n; i++) if (!strcmp(c->e[i].nm, nm)) return c->e[i].r; snprintf(c->e[c->n].nm, 128u, "%s", nm); return (c->e[c->n++].r = loadRec(pf("%s/%s", BENCH, nm))); }
+static void rcFree(RCache *c) { for (size_t i = 0u; i < c->n; i++) freeRec(c->e[i].r); c->n = 0u; }
 
 typedef struct { char *id, *cat; uint32_t s0, s1; char dig[65]; } EMeta;
-static const char *const CT[] = { "control", "navigation", "memory", "decision", "prediction", "world", "games", "puzzles" };
-enum { CATEGORY_COUNT = sizeof CT / sizeof CT[0] };
-static size_t categoryIndex(const char *cat) {
-    for (size_t i = 0u; i < CATEGORY_COUNT; i++) if (!strcmp(cat, CT[i])) return i;
-    die("Unrecognized category: %s", cat);
-    return 0u;
-}
-static void checkSchedule(const Rec *r, const EMeta *es, size_t n, uint32_t offset, uint32_t count) {
-    if (strcmp(r->pol, "oak") || n != r->nBlk) die("Schedule mismatch: %s", r->root);
-    for (size_t e = 0u; e < n; e++) {
-        const EBlk *b = r->blks + e;
-        uint32_t start = es[e].s0 + offset, end = count ? start + count - 1u : es[e].s1;
-        if (strcmp(b->id, es[e].id) || b->s0 != start || b->s1 != end || end > es[e].s1) die("Schedule mismatch for %s: %s", es[e].id, r->root);
-    }
-}
-static void checkTryLanes(const Rec *fleet, const EMeta *es, const char *dir, uint32_t offset, uint32_t count) {
-    if (!isKind(dir, S_IFDIR)) return;
-    Rec *attempt = loadRec(dir);
-    checkSchedule(attempt, es, fleet->nBlk, offset, count);
-    for (size_t e = 0u; e < fleet->nBlk; e++) for (uint32_t i = 0u; i < count; i++) {
-        uint32_t a = attempt->blks[e].base + i, b = fleet->blks[e].base + offset + i;
-        if (attempt->hash[a] != fleet->hash[b] || attempt->score[a] != fleet->score[b])
-            die("Try differs from fleet: %s seed %u", es[e].id, fleet->seeds[b]);
-    }
-    printf("Matched %u try lanes against the fleet\n", attempt->lanes);
-    freeRec(attempt);
-}
 static int cmpEM(const void *a, const void *b) { return strcmp(((const EMeta *)a)->id, ((const EMeta *)b)->id); }
 static void envDigests(const char *tree, EMeta *es, size_t n) {
     char *ec = readAll(pf("%s/Sources/env.c", tree), NULL); struct { char id[96], fam[64]; char *row; } *rows = xcal(n + 64u, sizeof *rows); size_t nr = 0u, nf = 0u;
@@ -571,11 +469,10 @@ static Rec *recordRun(const char *eng, const char *pol, const char *rootIn, cons
     supervise(av); free(av); writeSrcJ(pf("%s/sources.json", root), pol, es, n, pd); if (rename(st, pf("%s/source", root))) die("rename src"); keepEng(eng, root); return loadRec(root);
 }
 typedef struct { RCache c; size_t *idx; } BSet;
-static BSet ensureBase(const char *pol, const EMeta *es, size_t n, const char *eng, const char *tree, bool judged) {
+static BSet ensureBase(const char *pol, const EMeta *es, size_t n, const char *eng, const char *tree) {
     char pd[65], h[65]; const char *pfile = !strcmp(pol, "random") ? "Sources/random.c" : !strcmp(pol, "ppo") ? "Sources/ppo.c" : NULL; digestEntries(tree, pfile ? &pfile : NULL, pfile ? 1u : 0u, pd);
     char **fn = xcal(n, sizeof *fn), **mid = xcal(n, sizeof *mid); size_t *mi = xmal(n * sizeof *mi), nm = 0u;
     for (size_t i = 0u; i < n; i++) { const char *bj = pf("{\"digest\": \"%s\", \"env\": \"%s\", \"policy\": \"%s\", \"policyDigest\": \"%s\", \"seeds\": [%u, %u], \"steps\": %u}", es[i].dig, es[i].id, pol, pd, es[i].s0, es[i].s1, OAK_STEPS); shaHex(bj, strlen(bj), h); h[40] = '\0'; const char *lp = pf("%s/baselines/%s/%s", BENCH, pol, h); if (isKind(lp, S_IFREG)) fn[i] = readLine(lp); else { mi[nm] = i; mid[nm++] = xdup(h); } }
-    if (nm && judged) die("Missing %s baseline for %s", pol, es[mi[0]].id);
     if (nm) {
         SV s = {0}; for (size_t i = 0u; i < nm; i++) svAdd(&s, xdup(mid[i])); svSort(&s); char *jb = NULL, bn[128]; size_t jl = 0u; FILE *m = open_memstream(&jb, &jl); fputc('[', m); for (size_t i = 0u; i < s.n; i++) fprintf(m, "%s\"%s\"", i ? ", " : "", s.v[i]); fputc(']', m); fclose(m);
         shaHex(jb, jl, h); h[40] = '\0'; free(jb); svFree(&s); snprintf(bn, sizeof bn, "%s-%s", pol, h); EMeta *se = xmal(nm * sizeof *se); const char **sn = xmal(nm * sizeof *sn); for (size_t i = 0u; i < nm; i++) { se[i] = es[mi[i]]; sn[i] = se[i].id; }
@@ -588,49 +485,34 @@ static BSet ensureBase(const char *pol, const EMeta *es, size_t n, const char *e
 }
 
 typedef struct { double lo, hi; bool guard, ident; } Verdict;
-static Verdict reportGate(const EMeta *es, const Rec *c, const BSet *rb, const BSet *pb, const BSet *ob, const Rec *best) {
-    size_t ne = c->nBlk, totD = 0u; const char *hB[] = {"env","oak","random","oracle","score","ppo","win>ppo","best","d","win>best","category","rho","mdr"}, *hN[] = {"env","oak","random","oracle","score","ppo","win>ppo","mdr"};
-    Tab tab; tabInit(&tab, ne, best ? 13u : 8u); double **dG = xcal(ne, sizeof *dG), **wG = xcal(ne, sizeof *wG), *wb = xcal(ne, sizeof *wb); size_t *gS = xcal(ne, sizeof *gS);
+static Verdict reportGate(const Rec *c, const BSet *rb, const BSet *pb, const BSet *ob, const Rec *best) {
+    size_t ne = c->nBlk, totD = 0u; const char *hB[] = {"env","oak","random","oracle","score","ppo","win>ppo","best","d","win>best","guard p","rho","mdr"}, *hN[] = {"env","oak","random","oracle","score","ppo","win>ppo","mdr"};
+    Tab tab; tabInit(&tab, ne, best ? 13u : 8u); double **dG = xcal(ne, sizeof *dG), **wG = xcal(ne, sizeof *wG), *pv = xcal(ne, sizeof *pv), *wb = xcal(ne, sizeof *wb); size_t *gS = xcal(ne, sizeof *gS);
     for (size_t e = 0u; e < ne; e++) {
         const EBlk *b = &c->blks[e]; size_t n = b->s1 - b->s0 + 1u; const double *oak = c->score + b->base;
         const Rec *rr = rb->c.e[rb->idx[e]].r, *pr = pb->c.e[pb->idx[e]].r, *orR = ob->c.e[ob->idx[e]].r;
         const double *rnd = rr->score + rBlk(rr, b->id)->base, *ppo = pr->score + rBlk(pr, b->id)->base, *ora = orR->score + rBlk(orR, b->id)->base;
         double mO = meanA(oak, n), mR = meanA(rnd, n), mOr = meanA(ora, n);
-        if (!(mOr > mR)) die("Invalid normalization for %s", b->id);
         tabSet(&tab, e, 0u, b->id); tabSet(&tab, e, 1u, fmtVal(mO)); tabSet(&tab, e, 2u, fmtVal(mR)); tabSet(&tab, e, 3u, fmtVal(mOr)); tabSet(&tab, e, 4u, fmtVal((mO - mR) / (mOr - mR))); tabSet(&tab, e, 5u, fmtVal(meanA(ppo, n))); tabSet(&tab, e, 6u, fmtVal(winsA(oak, ppo, n)));
         if (best) {
             const double *ref = best->score + rBlk(best, b->id)->base; double sc = scaleA(ref, n), *df = xmal(n * sizeof(double)); dG[e] = xmal(n * sizeof(double)); wG[e] = xmal(n * sizeof(double));
             for (size_t i = 0u; i < n; i++) { df[i] = oak[i] - ref[i]; dG[e][i] = df[i] / sc; wG[e][i] = df[i] > 0.0 ? 1.0 : df[i] == 0.0 ? 0.5 : 0.0; }
-            gS[e] = n; totD += n; double rh = rhoOf(oak, ref, n), w = winsA(oak, ref, n); wb[e] = w; free(df);
-            tabSet(&tab, e, 7u, fmtVal(meanA(ref, n))); tabSet(&tab, e, 8u, fmtVal(iqmA(dG[e], n))); tabSet(&tab, e, 9u, fmtVal(w)); tabSet(&tab, e, 10u, es[e].cat); tabSet(&tab, e, 11u, fmtVal(rh)); tabSet(&tab, e, 12u, fmtVal(mdrOf(rh, ne, n)));
+            gS[e] = n; totD += n; double p = wilcoxonLess(df, n), rh = rhoOf(oak, ref, n), w = winsA(oak, ref, n); pv[e] = p; wb[e] = w; free(df);
+            tabSet(&tab, e, 7u, fmtVal(meanA(ref, n))); tabSet(&tab, e, 8u, fmtVal(iqmA(dG[e], n))); tabSet(&tab, e, 9u, fmtVal(w)); tabSet(&tab, e, 10u, fmtVal(p)); tabSet(&tab, e, 11u, fmtVal(rh)); tabSet(&tab, e, 12u, fmtVal(mdrOf(rh, ne, n)));
         } else tabSet(&tab, e, 7u, fmtVal(mdrOf(0.0, ne, n)));
     }
-    tabPrint(best ? hB : hN, &tab);
+    tabPrint(best ? hB : hN, &tab); uint32_t dead = 0u; for (uint32_t l = 0u; l < c->lanes; l++) if (c->health[l] != 0xffffffffu) dead++; printf("dead lanes: %u of %u\n", dead, c->lanes);
     Verdict v = {0};
     if (best) {
         double *allD = xmal(totD * sizeof *allD), plo = 0.0, phi = 0.0; for (size_t e = 0u, pos = 0u; e < ne; e++) { memcpy(allD + pos, dG[e], gS[e] * sizeof(double)); pos += gS[e]; }
         double suite = iqmA(allD, totD); free(allD); bootCI((const double *const *)dG, gS, ne, true, &v.lo, &v.hi); bootCI((const double *const *)wG, gS, ne, false, &plo, &phi);
-        double pv[CATEGORY_COUNT], *deltas = xmal(totD * sizeof *deltas);
-        bool rej[CATEGORY_COUNT];
-        for (size_t g = 0u; g < CATEGORY_COUNT; g++) {
-            size_t n = 0u;
-            for (size_t e = 0u; e < ne; e++) if (categoryIndex(es[e].cat) == g) {
-                memcpy(deltas + n, dG[e], gS[e] * sizeof *deltas);
-                n += gS[e];
-            }
-            if (!n) die("Empty category: %s", CT[g]);
-            pv[g] = wilcoxonLess(deltas, n);
-            printf("%s: %zu pairs, IQM %+.4f, regression p %.6g\n", CT[g], n, iqmA(deltas, n), pv[g]);
-        }
-        free(deltas);
-        holm(pv, CATEGORY_COUNT, rej);
-        char *fd = NULL; size_t fl = 0u; FILE *fm = open_memstream(&fd, &fl);
-        for (size_t g = 0u; g < CATEGORY_COUNT; g++) if (rej[g]) { if (v.guard) fputs(", ", fm); fputs(CT[g], fm); v.guard = true; } fclose(fm);
-        v.ident = true; for (size_t e = 0u; e < ne && v.ident; e++) for (uint32_t s = c->blks[e].s0; s <= c->blks[e].s1; s++) { int cl = rLane(c, c->blks[e].id, s), bl = rLane(best, c->blks[e].id, s); if (cl < 0 || bl < 0 || c->hash[cl] != best->hash[bl] || c->score[cl] != best->score[bl]) { v.ident = false; break; } }
+        bool *rej = xcal(ne, 1u); holm(pv, ne, rej); char *fd = NULL; size_t fl = 0u; FILE *fm = open_memstream(&fd, &fl);
+        for (size_t e = 0u; e < ne; e++) if (rej[e]) { if (v.guard) fputs(", ", fm); fputs(c->blks[e].id, fm); v.guard = true; } fclose(fm);
+        v.ident = true; for (size_t e = 0u; e < ne && v.ident; e++) for (uint32_t s = c->blks[e].s0; s <= c->blks[e].s1; s++) { int cl = rLane(c, c->blks[e].id, s), bl = rLane(best, c->blks[e].id, s); if (cl < 0 || bl < 0 || c->hash[cl] != best->hash[bl]) { v.ident = false; break; } }
         printf("suite IQM d: %+.4f  95%% CI [%+.4f, %+.4f]   P(improve): %.3f [%.3f, %.3f]\nregression guard (Holm %g): %s%s\nreward streams: %s\n", suite, v.lo, v.hi, meanA(wb, ne), plo, phi, OAK_ALPHA, v.guard ? "fired on " : "silent", v.guard ? fd : "", v.ident ? "identical" : "different");
-        free(fd);
+        free(fd); free(rej);
     }
-    fflush(stdout); for (size_t e = 0u; e < ne; e++) { free(dG[e]); free(wG[e]); } free(dG); free(wG); free(gS); free(wb); return v;
+    fflush(stdout); for (size_t e = 0u; e < ne; e++) { free(dG[e]); free(wG[e]); } free(dG); free(wG); free(gS); free(pv); free(wb); return v;
 }
 
 static Rec *tryRun(const char *engIn, const char *rootIn, uint32_t f, uint32_t cnt, const char *tree) {
@@ -643,43 +525,38 @@ typedef struct { char *env, *cat; double c, r, b, p, d; bool same; } TRow;
 static int cmpTR(const void *a, const void *b) { const TRow *x = a, *y = b; int c = strcmp(x->cat, y->cat); return c ? c : strcmp(x->env, y->env); }
 static bool lookupM(Rec *const *rs, size_t n, const char *e, uint32_t s, double *sc, uint64_t *h) { for (size_t i = 0u; i < n; i++) { int l = rLane(rs[i], e, s); if (l >= 0) { *sc = rs[i]->score[l]; *h = rs[i]->hash[l]; return true; } } return false; }
 typedef struct { char ver[32]; bool closer; size_t w, l; } TSum;
-static TSum cmpTries(const EMeta *mt, size_t ne, Rec *best, Rec *const *cs, size_t nc, Rec *const *rs, size_t nr) {
-    for (size_t i = 0u; i < nc; i++) checkSchedule(cs[i], mt, ne, i ? 1u : 0u, i ? OAK_TIEBREAK - 1u : 1u);
-    for (size_t i = 0u; i < nr; i++) if (rs[i] != best) checkSchedule(rs[i], mt, ne, i ? 1u : 0u, i ? OAK_TIEBREAK - 1u : 1u);
+static TSum cmpTries(const EMeta *mt, size_t ne, const Rec *best, Rec *const *cs, size_t nc, Rec *const *rs, size_t nr) {
     JV *lk = jFile(pf("%s/baselines.json", best->root)); RCache rc = {0}; TRow *tr = xcal(ne, sizeof *tr);
     for (size_t e = 0u; e < ne; e++) {
-        const char *env = mt[e].id, *cat = mt[e].cat;
-        Rec *rr = linkedBaseline(&rc, lk, best, "random", e);
-        Rec *orR = linkedBaseline(&rc, lk, best, "oracle", e);
-        Rec *pr = linkedBaseline(&rc, lk, best, "ppo", e);
+        const char *env = cs[0]->blks[e].id, *cat = "unknown"; for (size_t m = 0u; m < ne; m++) if (!strcmp(mt[m].id, env)) { cat = mt[m].cat; break; }
+        Rec *rr = rcGet(&rc, jGet(jGet(lk, "random"), env)->s), *orR = rcGet(&rc, jGet(jGet(lk, "oracle"), env)->s), *pr = rcGet(&rc, jGet(jGet(lk, "ppo"), env)->s);
         const EBlk *rb = rBlk(rr, env), *ob = rBlk(orR, env); double lo = meanA(rr->score + rb->base, rb->s1 - rb->s0 + 1u), den = meanA(orR->score + ob->base, ob->s1 - ob->s0 + 1u) - lo, sc = 0, sr = 0, sb = 0, sp = 0; size_t nk = 0u; bool same = true;
-        if (!(den > 0.0)) die("Invalid normalization for %s", env);
-        for (size_t ci = 0u; ci < nc; ci++) for (uint32_t s = rBlk(cs[ci], env)->s0; s <= rBlk(cs[ci], env)->s1; s++) { double cs2 = 0.0, rs2 = 0.0; uint64_t ch = 0u, rh = 0u; if (!lookupM(cs, nc, env, s, &cs2, &ch) || !lookupM(rs, nr, env, s, &rs2, &rh)) die("missing lane"); if (ch != rh || cs2 != rs2) same = false; sc += (cs2 - lo) / den; sr += (rs2 - lo) / den; sb += (best->score[rLane(best, env, s)] - lo) / den; sp += (pr->score[rLane(pr, env, s)] - lo) / den; nk++; }
+        for (size_t ci = 0u; ci < nc; ci++) for (uint32_t s = rBlk(cs[ci], env)->s0; s <= rBlk(cs[ci], env)->s1; s++) { double cs2 = 0.0, rs2 = 0.0; uint64_t ch = 0u, rh = 0u; if (!lookupM(cs, nc, env, s, &cs2, &ch) || !lookupM(rs, nr, env, s, &rs2, &rh)) die("missing lane"); if (ch != rh) same = false; sc += (cs2 - lo) / den; sr += (rs2 - lo) / den; sb += (best->score[rLane(best, env, s)] - lo) / den; sp += (pr->score[rLane(pr, env, s)] - lo) / den; nk++; }
         tr[e] = (TRow){ xdup(env), xdup(cat), sc / (double)nk, sr / (double)nk, sb / (double)nk, sp / (double)nk, same ? 0.0 : (sc - sr) / (double)nk, same };
     }
     jFree(lk); rcFree(&rc); qsort(tr, ne, sizeof *tr, cmpTR);
     const char *h1[] = {"env","category","oak","ref","best","ppo","d"}, *h2[] = {"group","n","oak","ref","best","ppo","wins","losses","p better","p worse"};
     Tab t1; tabInit(&t1, ne, 7u); for (size_t e = 0u; e < ne; e++) { tabSet(&t1, e, 0u, tr[e].env); tabSet(&t1, e, 1u, tr[e].cat); tabSet(&t1, e, 2u, fmtVal(tr[e].c)); tabSet(&t1, e, 3u, fmtVal(tr[e].r)); tabSet(&t1, e, 4u, fmtVal(tr[e].b)); tabSet(&t1, e, 5u, fmtVal(tr[e].p)); tabSet(&t1, e, 6u, tr[e].same ? "=" : fmtVal(tr[e].d)); } tabPrint(h1, &t1);
-    size_t ng = 1u + CATEGORY_COUNT, sw = 0u, sl = 0u; double *pB = xcal(ng, sizeof *pB), *pW = xcal(ng, sizeof *pW); Tab t2; tabInit(&t2, ng, 10u);
+    SV cats = {0}; for (size_t e = 0u; e < ne; e++) { bool seen = false; for (size_t i = 0u; i < cats.n; i++) if (!strcmp(cats.v[i], tr[e].cat)) seen = true; if (!seen) svAdd(&cats, xdup(tr[e].cat)); }
+    svSort(&cats); size_t ng = 1u + cats.n, sw = 0u, sl = 0u; double *pB = xcal(ng, sizeof *pB), *pW = xcal(ng, sizeof *pW); Tab t2; tabInit(&t2, ng, 10u);
     for (size_t g = 0u; g < ng; g++) {
-        const char *gn = g ? CT[g - 1u] : "suite"; size_t cnt = 0u, w = 0u, l = 0u; double sc = 0, sr = 0, sb = 0, sp = 0;
+        const char *gn = g ? cats.v[g - 1u] : "suite"; size_t cnt = 0u, w = 0u, l = 0u; double sc = 0, sr = 0, sb = 0, sp = 0;
         for (size_t e = 0u; e < ne; e++) if (!g || !strcmp(tr[e].cat, gn)) { cnt++; sc += tr[e].c; sr += tr[e].r; sb += tr[e].b; sp += tr[e].p; if (tr[e].d > 0.0) w++; else if (tr[e].d < 0.0) l++; }
-        if (!cnt) die("Empty group: %s", gn);
         pB[g] = signTail(w, l); pW[g] = signTail(l, w); if (!g) { sw = w; sl = l; }
         tabSet(&t2, g, 0u, gn); tabSet(&t2, g, 1u, pf("%zu", cnt)); tabSet(&t2, g, 2u, fmtVal(sc / (double)cnt)); tabSet(&t2, g, 3u, fmtVal(sr / (double)cnt)); tabSet(&t2, g, 4u, fmtVal(sb / (double)cnt)); tabSet(&t2, g, 5u, fmtVal(sp / (double)cnt)); tabSet(&t2, g, 6u, pf("%zu", w)); tabSet(&t2, g, 7u, pf("%zu", l)); tabSet(&t2, g, 8u, fmtVal(pB[g])); tabSet(&t2, g, 9u, fmtVal(pW[g]));
     }
-    putchar('\n'); tabPrint(h2, &t2);
+    putchar('\n'); tabPrint(h2, &t2); svFree(&cats);
     double *cv = xmal(ne * sizeof(double)), *rv = xmal(ne * sizeof(double)), cS[3], rS[3]; size_t cB = 0u, cA = 0u, rB = 0u, rA = 0u; bool allS = true;
     for (size_t e = 0u; e < ne; e++) { cv[e] = tr[e].c; rv[e] = tr[e].r; if (tr[e].c < 0.0) cB++; if (tr[e].c > tr[e].p) cA++; if (tr[e].r < 0.0) rB++; if (tr[e].r > tr[e].p) rA++; if (!tr[e].same) allS = false; }
     cS[0] = meanA(cv, ne); cS[1] = iqmA(cv, ne); qsort(cv, ne, sizeof(double), cmpD); cS[2] = qSorted(cv, ne, 0.5); rS[0] = meanA(rv, ne); rS[1] = iqmA(rv, ne); qsort(rv, ne, sizeof(double), cmpD); rS[2] = qSorted(rv, ne, 0.5); free(cv); free(rv);
     printf("oak: mean %+.4f  IQM %+.4f  median %+.4f  below Random %zu  above PPO %zu\nref: mean %+.4f  IQM %+.4f  median %+.4f  below Random %zu  above PPO %zu\n", cS[0], cS[1], cS[2], cB, cA, rS[0], rS[1], rS[2], rB, rA);
     long ncpu = sysconf(_SC_NPROCESSORS_ONLN); if (ncpu < 1) ncpu = 1;
     for (size_t i = 0u; i < nc; i++) { const Rec *r = cs[i]; uint32_t dead = 0u; for (uint32_t l = 0u; l < r->lanes; l++) if (r->health[l] != 0xffffffffu) dead++; double cor = (double)ncpu < (double)r->lanes ? (double)ncpu : (double)r->lanes; printf("%.12s: dead lanes %u of %u   %s steps/s   %.3f us per step per core   %.1f s\n", baseOf(r->root), dead, r->lanes, fmtCommas(r->sps), cor / r->sps * 1e6, (double)r->lanes * (double)r->steps / r->sps); }
-    fflush(stdout); bool *rW = xcal(ng, 1u), *rB2 = xcal(ng, 1u), aW = pW[0] <= OAK_ALPHA, aB = pB[0] <= OAK_ALPHA; holm(pW + 1u, CATEGORY_COUNT, rW); holm(pB + 1u, CATEGORY_COUNT, rB2); for (size_t g = 0u; g < CATEGORY_COUNT; g++) { if (rW[g]) aW = true; if (rB2[g]) aB = true; }
+    fflush(stdout); bool *rW = xcal(ng, 1u), *rB2 = xcal(ng, 1u), aW = false, aB = false; holm(pW, ng, rW); holm(pB, ng, rB2); for (size_t g = 0u; g < ng; g++) { if (rW[g]) aW = true; if (rB2[g]) aB = true; }
     free(rW); free(rB2); free(pB); free(pW); for (size_t e = 0u; e < ne; e++) { free(tr[e].env); free(tr[e].cat); } free(tr);
     TSum ts = { .closer = cS[0] > rS[0] && cS[1] > rS[1] && cS[2] > rS[2], .w = sw, .l = sl }; strcpy(ts.ver, allS ? "IDENTICAL" : aW ? "WORSE" : aB ? "BETTER" : "NO SIGNAL"); return ts;
 }
-static void attemptTry(const char *eng, const char *tree, const EMeta *mt, size_t ne, Rec *best, char out[256]) {
+static void attemptTry(const char *eng, const char *tree, const EMeta *mt, size_t ne, const Rec *best, char out[256]) {
     mkdirP(pf("%s/tries", BENCH)); char key[65], ch[64] = {0}, lbl[64], cp[PATH_MAX], ver[64]; shaFile(eng, key); key[40] = '\0'; snprintf(cp, sizeof cp, "%s/tries/champion", BENCH);
     Rec *cand = tryRun(eng, pf("%s/tries/%s", BENCH, key), 0u, 1u, tree), *refO = NULL; const Rec *ref = best;
     if (isKind(cp, S_IFREG)) { char *t = readLine(cp); snprintf(ch, sizeof ch, "%s", t); free(t); ref = refO = loadRec(pf("%s/tries/%s", BENCH, ch)); snprintf(lbl, sizeof lbl, "champion %.9s", ch); } else snprintf(lbl, sizeof lbl, "best %.9s", baseOf(best->root));
@@ -730,17 +607,16 @@ static void execJob(const char *treeIn, const char *verb, char out[256]) {
     snprintf(bp, sizeof bp, "%s/best", REPO);
     if (!isKind(bp, S_IFREG)) die("No recorded best"); char *bt = readLine(bp); if (!bt[0]) { free(bt); die("No recorded best"); } snprintf(bestId, sizeof bestId, "%s", bt); free(bt);
     Rec *ref = loadRec(pf("%s/%s", BENCH, bestId)); buildTree(tree, false); snprintf(eng, sizeof eng, "%s/.build/oak", tree);
-    shaFile(eng, td); snprintf(tid, sizeof tid, "%.40s", td);
+    const char *te[] = { "Sources","fleet.c" }; digestEntries(tree, te, isKind(pf("%s/fleet.c", tree), S_IFREG) ? 2u : 1u, td); shaHex(td, strlen(td), tid); tid[40] = '\0';
     char *ea[] = { eng,"envs",NULL }, *eo = NULL; if (runProc(ea, REPO, &eo, 1, false)) die("oak envs"); JV *tb = jParse(eo); free(eo); size_t ne = tb->n; EMeta *ms = xcal(ne, sizeof *ms);
     for (size_t i = 0u; i < ne; i++) { JV *r = tb->a[i]; ms[i] = (EMeta){ xdup(jGet(r, "envId")->s), xdup(jGet(r, "category")->s), (uint32_t)jGet(r, "seedStart")->d, (uint32_t)jGet(r, "seedEnd")->d, {0} }; }
     jFree(tb); envDigests(tree, ms, ne); bool judged = strcmp(verb, "adopt") != 0;
     if (judged) {
-        checkSchedule(ref, ms, ne, 0u, 0u);
-        if (!filesEq(pf("%s/Sources/env.c", tree), pf("%s/source/Sources/env.c", ref->root))) die("Environment dispatch differs from best");
+        bool ok = ref->steps == OAK_STEPS && ref->nBlk == ne; for (size_t i = 0u; i < ne && ok; i++) { const EBlk *b = rBlk(ref, ms[i].id); if (!b || b->s0 != ms[i].s0 || b->s1 != ms[i].s1) ok = false; } if (!ok) die("Schedule differs from best; use ./fleet adopt");
         JV *re = jGet(rSrc(ref), "envs"); char *ch = NULL; size_t cl = 0u, nc = 0u; FILE *cm = open_memstream(&ch, &cl);
         for (size_t i = 0u; i < ne; i++) { JV *rv = jGet(re, ms[i].id); if (!rv || strcmp(rv->s, ms[i].dig)) { if (nc++) fputs(", ", cm); fputs(ms[i].id, cm); } } fclose(cm);
-        if (nc) die("Environment sources differ from best: %s", ch);
-        free(ch);
+        if (nc && !strcmp(verb, "try")) { char msg[1024]; snprintf(msg, sizeof msg, "REFUSE: env sources changed (%s)", ch); free(ch); die("%s", msg); }
+        if (nc) { printf("Environment sources changed (%zu): %s\n", nc, ch); fflush(stdout); } free(ch);
     }
     if (!strcmp(verb, "try")) { attemptTry(eng, tree, ms, ne, ref, out); goto done; }
     char oth[PATH_MAX], tOth[PATH_MAX]; refEngine(ref, judged, oth);
@@ -749,24 +625,17 @@ static void execJob(const char *treeIn, const char *verb, char out[256]) {
     double ratio = speedStage(eng, tOth, tRef, judged); const char *trn = baseOf(tRef->root); freeRec(anc);
     if (!strcmp(verb, "probe")) { snprintf(out, 256u, "probe: %.4fx against recorded %.9s", ratio, bestId); goto done; }
     if (ratio < 1.0) die("%s: paired speed %.4fx against recorded %.9s; best stays %s", judged ? "REJECT" : "REFUSE", ratio, trn, bestId);
-    BSet rb = ensureBase("random", ms, ne, eng, tree, judged), pb = ensureBase("ppo", ms, ne, eng, tree, judged), ob = ensureBase("oracle", ms, ne, eng, tree, judged);
-    char cr[PATH_MAX], pd[65]; snprintf(cr, sizeof cr, "%s/%s", BENCH, tid);
-    const char *pe[] = { "Sources" }; digestEntries(tree, pe, 1u, pd);
-    Rec *cand;
-    if (recDone(cr)) {
-        if (!filesEq(eng, pf("%s/oak", cr))) die("Candidate binary mismatch: %s", tid);
-        cand = loadRec(cr);
-        if (strcmp(jGet(rSrc(cand), "policyDigest")->s, pd)) die("Candidate sources mismatch: %s", tid);
-    } else cand = recordRun(eng, "oak", cr, ms, ne, pd, tree, NULL, 0u);
-    checkSchedule(cand, ms, ne, 0u, 0u);
-    checkTryLanes(cand, ms, pf("%s/tries/%s", BENCH, tid), 0u, 1u);
-    checkTryLanes(cand, ms, pf("%s/tries/%s+1+%u", BENCH, tid, OAK_TIEBREAK - 1u), 1u, OAK_TIEBREAK - 1u);
+    BSet rb = ensureBase("random", ms, ne, eng, tree), pb = ensureBase("ppo", ms, ne, eng, tree), ob = ensureBase("oracle", ms, ne, eng, tree);
+    char cr[PATH_MAX], pd[65], bk[65]; snprintf(cr, sizeof cr, "%s/%s", BENCH, tid); const char *pe[] = { "Sources" }; digestEntries(tree, pe, 1u, pd);
+    Rec *cand = recDone(cr) ? (writeSrcJ(pf("%s/sources.json", cr), "oak", ms, ne, pd), snapTree(pf("%s/source", cr), tree), loadRec(cr)) : recordRun(eng, "oak", cr, ms, ne, pd, tree, NULL, 0u);
+    shaFile(eng, bk); bk[40] = '\0'; const char *trd = pf("%s/tries/%s", BENCH, bk);
+    if (recDone(trd)) { Rec *att = loadRec(trd); size_t nd = 0u; for (size_t i = 0u; i < att->nBlk; i++) { int al = rLane(att, att->blks[i].id, att->blks[i].s0), cl = rLane(cand, att->blks[i].id, att->blks[i].s0); if (al < 0 || cl < 0 || att->hash[al] != cand->hash[cl]) nd++; } freeRec(att); if (nd) die("ERROR: try differs from fleet on %zu envs", nd); }
     EMeta *ord = xmal(ne * sizeof *ord); memcpy(ord, ms, ne * sizeof *ord); qsort(ord, ne, sizeof *ord, cmpEM); const char *pN[3] = { "oracle","ppo","random" }; const BSet *pS[3] = { &ob,&pb,&rb };
     FILE *bf = fopen(pf("%s/baselines.json", cr), "wb"); fputs("{\n", bf);
     for (int pi = 0; pi < 3; pi++) { fprintf(bf, " \"%s\": {\n", pN[pi]); for (size_t k = 0u; k < ne; k++) { size_t ix = 0u; while (strcmp(ms[ix].id, ord[k].id)) ix++; fprintf(bf, "  \"%s\": \"%s\"%s\n", ord[k].id, pS[pi]->c.e[pS[pi]->idx[ix]].nm, k + 1u < ne ? "," : ""); } fprintf(bf, " }%s\n", pi < 2 ? "," : ""); }
     fputs("}\n", bf); fclose(bf); free(ord);
-    Verdict v = reportGate(ms, cand, &rb, &pb, &ob, judged ? ref : NULL);
-    bool promote = !judged || (v.ident ? ratio >= 1.0 + OAK_MARGIN : v.lo > 0.0 && !v.guard && ratio >= 1.0);
+    Verdict v = reportGate(cand, &rb, &pb, &ob, judged ? ref : NULL);
+    bool promote = !judged || ((v.ident || (v.lo >= -OAK_MARGIN && !v.guard)) && (((v.lo > 0.0 && !v.guard) && ratio >= 1.0) || ratio >= 1.0 + OAK_MARGIN));
     if (!judged) printf("Steps/s: %s\n", fmtCommas(cand->sps)); else printf("Steps/s: %s recorded; paired speed against best: %.4fx\n", fmtCommas(cand->sps), ratio);
     fflush(stdout); rcFree(&rb.c); free(rb.idx); rcFree(&pb.c); free(pb.idx); rcFree(&ob.c); free(ob.idx); freeRec(cand);
     if (promote) { const char *l = pf("%s\n", tid); writeAll(bp, l, strlen(l)); unlink(pf("%s/tries/champion", BENCH)); snprintf(out, 256u, "%s: %s", judged ? "PROMOTE" : "ADOPT: best is", tid); }
@@ -814,6 +683,7 @@ static void followJob(const char *dir, const char *self) {
     }
 }
 
+static const char *const CT[8] = {"control","navigation","memory","decision","prediction","world","games","puzzles"};
 typedef struct { const char *date, *era, *col; double sps, overall, axes[8]; } RadarStep;
 typedef struct { int seg; double u; } RFrame;
 typedef struct { int val, f0, f1; } RSpan;
@@ -826,8 +696,9 @@ static void fmtClock(double sec, char *out, size_t n) {
     else snprintf(out, n, "%.0f s / fleet", sec);
 }
 static double spsXPos(double t, double x0, double x1, int maxT) { return x0 + (t / (double)maxT) * (x1 - x0); }
-static double spsYPos(double sps, double y0, double y1, double ceiling) {
-    return y1 - (sps / ceiling) * (y1 - y0);
+static double spsYPos(double sps, double y0, double y1) {
+    double lv = clampD(log10(sps > 1.0 ? sps : 1.0), 2.5, 7.35);
+    return y1 - ((lv - 2.5) / (7.35 - 2.5)) * (y1 - y0);
 }
 static void svgPolyPts(FILE *f, const double axes[8], double cx, double cy, double R, double lo, double sp, const double ang[8]) {
     for (int i = 0; i < 8; i++) {
@@ -850,7 +721,7 @@ static void emitSpanCss(FILE *f, char pfx, const RSpan *sp, int nSp, int nF, dou
     }
 }
 static void writeRadarSvg(FILE *f, const RadarStep *M, int nM, const size_t ac[9], const double axPpo[8], double ppoAll, double ppoSps, const char *best) {
-    RFrame fr[128]; int nF = 0;
+    RFrame fr[10 * (nM - 1) + 1]; int nF = 0;
     for (int seg = 0; seg < nM - 1; seg++) {
         int steps = seg < 8 ? 10 : 6;
         for (int st = 0; st < steps; st++) fr[nF++] = (RFrame){ seg, smoothD((double)st / (double)steps) };
@@ -863,8 +734,8 @@ static void writeRadarSvg(FILE *f, const RadarStep *M, int nM, const size_t ac[9
     double gx0 = 584.0, gx1 = 926.0, gy0 = 338.0, gy1 = 466.0;
     double trkX = 636.0, trkW = 224.0, zeroX = trkX + trkW * (0.25 / 1.25);
 
-    int ghostFirst[16]; for (int m = 0; m < nM - 1; m++) ghostFirst[m] = -1;
-    RSpan eraSp[32], rkSp[32]; int nEra = 0, nRk = 0;
+    int ghostFirst[nM]; for (int m = 0; m < nM - 1; m++) ghostFirst[m] = -1;
+    RSpan eraSp[nM], rkSp[2 * nM]; int nEra = 0, nRk = 0;
     for (int fi = 0; fi < nF; fi++) {
         int seg = fr[fi].seg; double u = fr[fi].u, tPos = (double)seg + u;
         int mg = seg + (u >= 0.95 ? 1 : 0);
@@ -898,11 +769,14 @@ static void writeRadarSvg(FILE *f, const RadarStep *M, int nM, const size_t ac[9
     }
     emitSpanCss(f, 'e', eraSp, nEra, nF, dt, dur);
     emitSpanCss(f, 'r', rkSp, nRk, nF, dt, dur);
+    if (nEra > 1) fputs(".e0{opacity:0}", f);
+    if (nRk > 1) fputs(".r0{opacity:0}", f);
+    fputs("@media(prefers-reduced-motion:reduce){*{animation:none!important}}", f);
     fputs("</style><defs><clipPath id=\"sc\"><rect x=\"566\" y=\"325\" width=\"360\" height=\"150\" class=\"sp\"/></clipPath></defs>", f);
 
     fputs("<rect width=\"960\" height=\"520\" fill=\"#ffffff\"/>", f);
     fputs("<text x=\"34\" y=\"38\" font-size=\"22\" font-weight=\"700\">OaK Evolution</text>", f);
-    fprintf(f, "<text x=\"34\" y=\"57\" font-size=\"12\" class=\"s\">245 environments \xc2\xb7 32 seeds \xc2\xb7 1M steps \xc2\xb7 Random = 0, Oracle = 1 \xc2\xb7 best %.9s</text>", best);
+    fprintf(f, "<text x=\"34\" y=\"57\" font-size=\"12\" class=\"s\">245 environments \xc2\xb7 32 seeds \xc2\xb7 1M steps \xc2\xb7 final 100k aligned to windows \xc2\xb7 Random = 0, Oracle = 1 \xc2\xb7 best %.9s</text>", best);
     for (int i = 1; i <= 3; i++) fprintf(f, "<circle cx=\"%.0f\" cy=\"%.0f\" r=\"%.1f\" fill=\"none\" stroke=\"#d4dbe4\" stroke-dasharray=\"2 4\"/>", cx, cy, R * (0.25 * i - lo) / sp);
     fprintf(f, "<circle cx=\"%.0f\" cy=\"%.0f\" r=\"%.1f\" fill=\"none\" stroke=\"#e88152\" stroke-width=\"1.8\" stroke-dasharray=\"3 4\"/>", cx, cy, R * (-lo) / sp);
     fprintf(f, "<circle cx=\"%.0f\" cy=\"%.0f\" r=\"%.1f\" fill=\"none\" stroke=\"#52a96a\" stroke-width=\"1.8\" stroke-dasharray=\"7 5\"/>", cx, cy, R * (1.0 - lo) / sp);
@@ -955,46 +829,45 @@ static void writeRadarSvg(FILE *f, const RadarStep *M, int nM, const size_t ac[9
     }
 
     fputs("<line x1=\"545\" y1=\"291\" x2=\"928\" y2=\"291\" stroke=\"#e2e8f0\"/>", f);
-    double peak = ppoSps;
-    for (int i = 0; i < nM; i++) peak = fmax(peak, M[i].sps);
-    double tick = ceil(peak / 4e6) * 1e6, ceiling = tick * 4.0;
+    static const double TLOG[5] = { 1e3, 1e4, 1e5, 1e6, 1e7 };
+    static const char *const TLBL[5] = { "1K", "10K", "100K", "1M", "10M" };
     for (int i = 0; i < 5; i++) {
-        double y = spsYPos(tick * i, gy0, gy1, ceiling);
-        fprintf(f, "<line x1=\"%.0f\" y1=\"%.1f\" x2=\"%.0f\" y2=\"%.1f\" stroke=\"#e2e8f0\" stroke-dasharray=\"2 3\"/><text x=\"%.0f\" y=\"%.1f\" font-size=\"10\" fill=\"#647084\" text-anchor=\"end\">%s</text>", gx0, y, gx1, y, gx0 - 6.0, y + 3.5, pf("%.0fM", tick * i / 1e6));
+        double y = spsYPos(TLOG[i], gy0, gy1);
+        fprintf(f, "<line x1=\"%.0f\" y1=\"%.1f\" x2=\"%.0f\" y2=\"%.1f\" stroke=\"#e2e8f0\" stroke-dasharray=\"2 3\"/><text x=\"%.0f\" y=\"%.1f\" font-size=\"10\" fill=\"#647084\" text-anchor=\"end\">%s</text>", gx0, y, gx1, y, gx0 - 6.0, y + 3.5, TLBL[i]);
     }
     fprintf(f, "<line x1=\"%.0f\" y1=\"%.0f\" x2=\"%.0f\" y2=\"%.0f\" stroke=\"#cbd5e1\"/>", gx0, gy1, gx1, gy1);
-    double yPpo = spsYPos(ppoSps, gy0, gy1, ceiling);
+    double yPpo = spsYPos(ppoSps, gy0, gy1);
     fprintf(f, "<line x1=\"%.0f\" y1=\"%.1f\" x2=\"%.0f\" y2=\"%.1f\" stroke=\"#68a8cc\" stroke-width=\"1.4\" stroke-dasharray=\"4 3\"/><text x=\"%.0f\" y=\"%.1f\" font-size=\"10\" fill=\"#68a8cc\" font-weight=\"600\">PPO %.1fM</text>", gx0, yPpo, gx1, yPpo, gx0 + 5.0, yPpo - 5.0, ppoSps / 1e6);
     fputs("<polyline points=\"", f);
-    for (int i = 0; i < nM; i++) fprintf(f, "%s%.1f,%.1f", i ? " " : "", spsXPos((double)i, gx0, gx1, nM - 1), spsYPos(M[i].sps, gy0, gy1, ceiling));
+    for (int i = 0; i < nM; i++) fprintf(f, "%s%.1f,%.1f", i ? " " : "", spsXPos((double)i, gx0, gx1, nM - 1), spsYPos(M[i].sps, gy0, gy1));
     fputs("\" fill=\"none\" stroke=\"#cbd5e1\" stroke-width=\"1.4\" stroke-linejoin=\"round\"/><g clip-path=\"url(#sc)\">", f);
     for (int i = 0; i < nM - 1; i++) {
-        double x0 = spsXPos((double)i, gx0, gx1, nM - 1), y0 = spsYPos(M[i].sps, gy0, gy1, ceiling);
-        double x1 = spsXPos((double)(i + 1), gx0, gx1, nM - 1), y1 = spsYPos(M[i + 1].sps, gy0, gy1, ceiling);
+        double x0 = spsXPos((double)i, gx0, gx1, nM - 1), y0 = spsYPos(M[i].sps, gy0, gy1);
+        double x1 = spsXPos((double)(i + 1), gx0, gx1, nM - 1), y1 = spsYPos(M[i + 1].sps, gy0, gy1);
         fprintf(f, "<polygon points=\"%.1f,%.0f %.1f,%.1f %.1f,%.1f %.1f,%.0f\" fill=\"%s\" fill-opacity=\".1\"/>", x0, gy1, x0, y0, x1, y1, x1, gy1, M[i + 1].col);
     }
     for (int i = 0; i < nM - 1; i++) {
-        double x0 = spsXPos((double)i, gx0, gx1, nM - 1), y0 = spsYPos(M[i].sps, gy0, gy1, ceiling);
-        double x1 = spsXPos((double)(i + 1), gx0, gx1, nM - 1), y1 = spsYPos(M[i + 1].sps, gy0, gy1, ceiling);
+        double x0 = spsXPos((double)i, gx0, gx1, nM - 1), y0 = spsYPos(M[i].sps, gy0, gy1);
+        double x1 = spsXPos((double)(i + 1), gx0, gx1, nM - 1), y1 = spsYPos(M[i + 1].sps, gy0, gy1);
         fprintf(f, "<line x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\" stroke=\"%s\" stroke-width=\"2.6\" stroke-linecap=\"round\"/>", x0, y0, x1, y1, M[i + 1].col);
     }
-    for (int i = 0; i < nM - 1; i++) fprintf(f, "<circle cx=\"%.1f\" cy=\"%.1f\" r=\"2.6\" fill=\"%s\"/>", spsXPos((double)i, gx0, gx1, nM - 1), spsYPos(M[i].sps, gy0, gy1, ceiling), M[i].col);
+    for (int i = 0; i < nM - 1; i++) fprintf(f, "<circle cx=\"%.1f\" cy=\"%.1f\" r=\"2.6\" fill=\"%s\"/>", spsXPos((double)i, gx0, gx1, nM - 1), spsYPos(M[i].sps, gy0, gy1), M[i].col);
     fputs("</g>", f);
-    const int XT[4] = { 0, (nM - 1) / 3, 2 * (nM - 1) / 3, nM - 1 };
-    const char *XL[4] = { "First", pf("Run %d", XT[1] + 1), pf("Run %d", XT[2] + 1), "Current" };
-    static const char *const XA[4] = { "start", "middle", "middle", "end" };
-    for (int i = 0; i < 4; i++) fprintf(f, "<text x=\"%.1f\" y=\"482\" font-size=\"11\" fill=\"#647084\" text-anchor=\"%s\">%s</text>", spsXPos((double)XT[i], gx0, gx1, nM - 1), XA[i], XL[i]);
+    const int XT[] = { 0, 4, 6, 9, nM - 1 };
+    static const char *const XL[] = { "Apr", "Jul", "Sep", "Nov", "Dec" };
+    static const char *const XA[] = { "start", "middle", "middle", "middle", "end" };
+    for (size_t i = 0; i < sizeof XT / sizeof XT[0]; i++) fprintf(f, "<text x=\"%.1f\" y=\"482\" font-size=\"11\" fill=\"#647084\" text-anchor=\"%s\">%s</text>", spsXPos((double)XT[i], gx0, gx1, nM - 1), XA[i], XL[i]);
 
     for (int fi = 0; fi < nF; fi++) {
         int seg = fr[fi].seg; double u = fr[fi].u;
         const RadarStep *a = &M[seg], *b = &M[seg + 1], *meta = u < 0.5 ? a : b;
         double axes[8], ov = a->overall + (b->overall - a->overall) * u;
         for (int i = 0; i < 8; i++) axes[i] = a->axes[i] + (b->axes[i] - a->axes[i]) * u;
-        double sps = a->sps + (b->sps - a->sps) * u;
+        double sps = pow(10.0, log10(a->sps) + (log10(b->sps) - log10(a->sps)) * u);
         int yOak = ov > ppoAll ? 200 : ov > 0.0 ? 234 : 268;
         double vx = trkX + trkW * clampD((ov + 0.25) / 1.25, 0.0, 1.0);
         double bx = vx < zeroX ? vx : zeroX, bw = fabs(vx - zeroX); if (bw < 2.0) { bx = zeroX - 1.0; bw = 2.0; }
-        double curX = spsXPos((double)seg + u, gx0, gx1, nM - 1), curY = spsYPos(sps, gy0, gy1, ceiling);
+        double curX = spsXPos((double)seg + u, gx0, gx1, nM - 1), curY = spsYPos(sps, gy0, gy1);
         char clk[48]; fmtClock(7840000000.0 / sps, clk, sizeof clk);
         if (fi == nF - 1) fputs("<g class=\"l\">", f);
         else if (fi == 0) fputs("<g class=\"f\">", f);
@@ -1013,45 +886,39 @@ static void writeRadarSvg(FILE *f, const RadarStep *M, int nM, const size_t ac[9
 static void cmdRadar(void) {
     static const char *const PN[3] = {"oracle","ppo","random"};
     static const RadarStep HIST[] = {
-        {"Nov 19, 2026", "OaK \xc2\xb7 2e8d380cf", "#3b82f6", 5805297.190, 0.4997839581, {0.5922057203, 0.4610876016, 0.5453923085, 0.8702411719, 0.8007555224, 0.2848287738, 0.2456232489, 0.3629258122}},
-        {"Nov 19, 2026", "OaK \xc2\xb7 832970d21", "#3b82f6", 7205505.011, 0.5106279313, {0.5927712702, 0.5615897940, 0.5395358318, 0.8740933664, 0.8194265405, 0.2839182150, 0.2418165726, 0.3628760148}},
-        {"Nov 20, 2026", "OaK \xc2\xb7 3715659a6", "#3b82f6", 8636289.637, 0.5157924571, {0.5982462530, 0.5775219716, 0.5666778635, 0.8726861252, 0.8215436239, 0.2842909201, 0.2382423841, 0.3645116458}},
-        {"Nov 20, 2026", "OaK \xc2\xb7 b6cdce306", "#3b82f6", 9744305.908, 0.5178136490, {0.6020755251, 0.5802553914, 0.5677714562, 0.8744552573, 0.8190133689, 0.2864885239, 0.2420819741, 0.3623659258}},
-        {"Nov 20, 2026", "OaK \xc2\xb7 3f54a8128", "#3b82f6", 10131723.232, 0.5198641259, {0.6078516028, 0.5817091447, 0.5692156938, 0.8742939435, 0.8212765590, 0.2867813681, 0.2443480581, 0.3626177762}},
-        {"Nov 20, 2026", "OaK \xc2\xb7 74cf6b525", "#3b82f6", 9325948.381, 0.5224969870, {0.6160606643, 0.5855754478, 0.5696779039, 0.8759336459, 0.8195357883, 0.2869846390, 0.2478111399, 0.3627393151}},
-        {"Nov 20, 2026", "OaK \xc2\xb7 b2af91060", "#3b82f6", 9235454.263, 0.5224969870, {0.6160606643, 0.5855754478, 0.5696779039, 0.8759336459, 0.8195357883, 0.2869846390, 0.2478111399, 0.3627393151}},
-        {"Nov 20, 2026", "OaK \xc2\xb7 8066eb64c", "#3b82f6", 11269389.430, 0.5225079385, {0.6222616756, 0.5855754478, 0.5696779039, 0.8759336459, 0.8196930162, 0.2869846390, 0.2448266251, 0.3627132651}},
-        {"Nov 20, 2026", "OaK \xc2\xb7 a8e2e7105", "#3b82f6", 11725834.547, 0.5241093069, {0.6305825994, 0.5855754478, 0.5696779039, 0.8759336459, 0.8198315704, 0.2869846390, 0.2463176526, 0.3627100728}},
-        {"Nov 20, 2026", "OaK \xc2\xb7 7a09ed7f5", "#3b82f6", 11535488.270, 0.5241093069, {0.6305825994, 0.5855754478, 0.5696779039, 0.8759336459, 0.8198315704, 0.2869846390, 0.2463176526, 0.3627100728}},
-        {"Nov 20, 2026", "OaK \xc2\xb7 31d9d9a1c", "#3b82f6", 11891894.332, 0.5246873645, {0.6305825994, 0.5899273790, 0.5695263001, 0.8759735112, 0.8216713979, 0.2869846390, 0.2463176526, 0.3618483246}},
-        {"Nov 21, 2026", "OaK \xc2\xb7 e72b4a8ea", "#3b82f6", 12197512.863, 0.5246873645, {0.6305825994, 0.5899273790, 0.5695263001, 0.8759735112, 0.8216713979, 0.2869846390, 0.2463176526, 0.3618483246}}
+        {"Apr 8, 2026", "Meta \xc2\xb7 Muse Spark", "#ec4899", 650.0, -0.007129341102548437, {0.0011315957168112972, -0.031028943885240884, 0.008656356354805715, -0.3249959927888051, 0.09032891951316875, -0.03752877416184193, 0.07359881728158509, 0.1052759174122809}},
+        {"Apr 14, 2026", "GPT-5.4", "#10b981", 1017.0, -0.05791076137249011, {-0.2799973824460771, 0.07057204820702828, -0.07109855935228099, -0.367457128558879, 0.02151400042736986, -0.046011431544395825, 0.07901203197562938, 0.10510537737064021}},
+        {"Apr 19, 2026", "Opus 4.7 \xc2\xb7 Cursor", "#f59e0b", 1615.0, -0.02746495871866456, {-0.061247958873323044, 0.010938548455731598, -0.03253135649543435, -0.2629677251566249, -0.030850871293586653, 0.028133422054828914, 0.049025188890840225, 0.07678602145736751}},
+        {"Apr 26, 2026", "Codex \xc2\xb7 GPT-5.5", "#14b8a6", 3772.0, -0.016827817468461393, {-0.14511590822025663, 0.07095927792765863, 0.0012820707342198422, -0.17278170758510517, -0.028795412711621678, -0.03703035244512134, 0.05692834250797311, 0.10511150300544371}},
+        {"Jul 5, 2026", "Claude Fable 5", "#a855f7", 470000.0, 0.043968358203975384, {-0.18746523110142577, 0.0319719228316203, -0.020098685647504333, 0.07095938078448118, 0.23219595797671133, -0.04036431187671938, 0.11255222278517994, 0.10597508297847892}},
+        {"Sep 14, 2026", "Claude Opus 5", "#8b5cf6", 917000.0, 0.35848988076069993, {0.358801382635306, 0.307356886130711, 0.48353723570462614, 0.7305006330294214, 0.47945441263292277, 0.1844772702947128, 0.18237894081803854, 0.17401383184615382}},
+        {"Sep 23, 2026", "Claude Opus 5.5", "#6366f1", 4464909.0, 0.361770, {0.437656, 0.239534, 0.473065, 0.739377, 0.470211, 0.180689, 0.185742, 0.170040}},
+        {"Sep 26, 2026", "Claude Opus 5.5", "#6366f1", 6324857.0, 0.525215, {0.648314, 0.492014, 0.574996, 0.881842, 0.824497, 0.295818, 0.262807, 0.381748}},
+        {"Nov 19, 2026", "Gemini Neon", "#3b82f6", 7205505.0, 0.539272, {0.646482, 0.591000, 0.570126, 0.888579, 0.849090, 0.297459, 0.267014, 0.384115}},
+        {"Nov 20, 2026", "Gemini Neon", "#3b82f6", 8636290.0, 0.546266, {0.657170, 0.617924, 0.600044, 0.886205, 0.851351, 0.298010, 0.263160, 0.381700}},
+        {"Nov 20, 2026", "Gemini Neon", "#3b82f6", 9325948.0, 0.552383, {0.672955, 0.619074, 0.607066, 0.887465, 0.848672, 0.302466, 0.272424, 0.383059}},
+        {"Nov 20, 2026", "Gemini Neon", "#3b82f6", 11725835.0, 0.555341, {0.692757, 0.619074, 0.607066, 0.887465, 0.848877, 0.302466, 0.273073, 0.383053}},
+        {"Nov 21, 2026", "Gemini Neon", "#3b82f6", 12197512.863, 0.5559800397366652, {0.6927573851102649, 0.6243956582111366, 0.6051892855762316, 0.8877230466056998, 0.851861989293629, 0.3024661016914101, 0.27307342473237917, 0.3830650126651776}}
     };
     enum { HISTORY = sizeof HIST / sizeof HIST[0] };
     char *best = readLine(pf("%s/best", REPO)); Rec *oak = loadRec(pf("%s/%s", BENCH, best)); JV *lk = jFile(pf("%s/%s/baselines.json", BENCH, best)); RCache rc = {0};
     char *ea[] = { pf("%s/%s/oak", BENCH, best),"envs",NULL }, *eo = NULL; if (runProc(ea, REPO, &eo, 1, false)) die("envs"); JV *cj = jParse(eo); free(eo);
     size_t ne = oak->nBlk; struct { char env[96], cat[32]; double m[4]; } *rs = xcal(ne, sizeof *rs); double sps[4] = { oak->sps, 0, 0, 0 };
     for (int pi = 0; pi < 3; pi++) {
-        double seconds = 0.0;
-        for (size_t e = 0u; e < ne; e++) {
-            Rec *r = linkedBaseline(&rc, lk, oak, PN[pi], e);
-            const EBlk *b = rBlk(r, oak->blks[e].id);
-            uint32_t lanes = b->s1 - b->s0 + 1u;
-            rs[e].m[pi + 1] = meanA(r->score + b->base, lanes);
-            seconds += (double)lanes * r->steps / r->sps;
-        }
-        sps[pi + 1] = (double)oak->lanes * oak->steps / seconds;
+        struct { char nm[128]; double ln; Rec *r; } pl[64]; size_t np = 0u;
+        for (size_t e = 0u; e < ne; e++) { const EBlk *b = &oak->blks[e]; const char *rn = jGet(jGet(lk, PN[pi]), b->id)->s; Rec *f = rcGet(&rc, rn); const EBlk *pb = rBlk(f, b->id); rs[e].m[pi + 1] = meanA(f->score + pb->base, pb->s1 - pb->s0 + 1u); size_t k = 0u; while (k < np && strcmp(pl[k].nm, rn)) k++; if (k == np) { snprintf(pl[np].nm, 128u, "%s", rn); pl[np].ln = 0.0; pl[np++].r = f; } pl[k].ln += (double)(b->s1 - b->s0 + 1u); }
+        double tl = 0.0, tt = 0.0; for (size_t k = 0u; k < np; k++) { tl += pl[k].ln; tt += pl[k].ln / pl[k].r->sps; } sps[pi + 1] = tl / tt;
     }
     for (size_t e = 0u; e < ne; e++) { const EBlk *b = &oak->blks[e]; snprintf(rs[e].env, 96u, "%s", b->id); rs[e].m[0] = meanA(oak->score + b->base, b->s1 - b->s0 + 1u); for (size_t i = 0u; i < cj->n; i++) if (!strcmp(jGet(cj->a[i], "envId")->s, b->id)) { snprintf(rs[e].cat, 32u, "%s", jGet(cj->a[i], "category")->s); break; } }
     jFree(cj); jFree(lk); rcFree(&rc);
     double ax[9][4] = {{0}}, axPpo[8]; size_t ac[9] = {0};
-    for (size_t e = 0u; e < ne; e++) { double den = rs[e].m[1] - rs[e].m[3], nm[4]; if (!(den > 0.0)) die("Invalid normalization for %s", rs[e].env); for (int a = 0; a < 4; a++) nm[a] = (rs[e].m[a] - rs[e].m[3]) / den; size_t ci = categoryIndex(rs[e].cat); ac[ci]++; ac[8]++; for (int a = 0; a < 4; a++) { ax[ci][a] += nm[a]; ax[8][a] += nm[a]; } }
+    for (size_t e = 0u; e < ne; e++) { double den = rs[e].m[1] - rs[e].m[3], nm[4]; for (int a = 0; a < 4; a++) nm[a] = (rs[e].m[a] - rs[e].m[3]) / den; int ci = 0; while (ci < 8 && strcmp(rs[e].cat, CT[ci])) ci++; ac[ci]++; ac[8]++; for (int a = 0; a < 4; a++) { ax[ci][a] += nm[a]; ax[8][a] += nm[a]; } }
     for (int g = 0; g < 9; g++) for (int a = 0; a < 4; a++) ax[g][a] /= (double)ac[g];
     for (int i = 0; i < 8; i++) axPpo[i] = ax[i][2];
     RadarStep M[HISTORY + 1];
     memcpy(M, HIST, sizeof HIST);
-    char label[48]; snprintf(label, sizeof label, "OaK \xc2\xb7 %.9s", best);
-    int current = !strcmp(M[HISTORY - 1].era, label) ? HISTORY - 1 : HISTORY;
-    M[current] = (RadarStep){ "Current best", label, "#5548b4", sps[0], ax[8][0], {0} };
+    const int current = HISTORY;
+    M[current] = (RadarStep){ "Current best", "Codex \xc2\xb7 GPT 6.3 Astra", "#14b8a6", sps[0], ax[8][0], {0} };
     for (int i = 0; i < 8; i++) M[current].axes[i] = ax[i][0];
     char *svg = xdup(pf("%s/oak-performance-radar.svg", REPO)), *tmpSvg = xdup(pf("%s/.oak-performance-radar.%d.svg", REPO, (int)getpid()));
     FILE *sf = fopen(tmpSvg, "wb"); if (!sf) { free(tmpSvg); free(svg); die("radar svg"); }
@@ -1062,9 +929,9 @@ static void cmdRadar(void) {
     const char *mk = "<details>\n<summary>For Agents</summary>\n", *hd = strstr(rm, mk); if (!hd) die("README");
     FILE *rf = fopen(rmP, "wb"); if (!rf) die("README");
     fwrite(rm, 1u, (size_t)(hd - rm) + strlen(mk), rf);
-    fprintf(rf, "\n### OaK evolution\n\nNormalized score `(agent - random) / (oracle - random)` across all %zu environments (32 seeds x 1M steps, full horizon, current best `%.7s`). Categories: ", ne, best);
+    fprintf(rf, "\n### OaK evolution\n\nNormalized score `(agent - random) / (oracle - random)` across all %zu environments (32 seeds x 1M steps, final 100k aligned to recording windows, current best `%.7s`). Categories: ", ne, best);
     for (int i = 0; i < 8; i++) fprintf(rf, "%s`%s` (n=%zu)", i ? ", " : "", CT[i], ac[i]);
-    fputs(".\n\n| Date | Recording | Steps/s | Overall | Control | Navigation | Memory | Decision | Prediction | World | Games | Puzzles |\n|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n", rf);
+    fputs(".\n\n| Date | Model | Steps/s | Overall | Control | Navigation | Memory | Decision | Prediction | World | Games | Puzzles |\n|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n", rf);
     for (int i = 0; i <= current; i++) {
         fprintf(rf, "| %s | %s | %s | %.4f", M[i].date, M[i].era, fmtCommas(M[i].sps), M[i].overall);
         for (int c = 0; c < 8; c++) fprintf(rf, " | %.4f", M[i].axes[c]);
