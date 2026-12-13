@@ -635,10 +635,12 @@ static void execJob(const char *treeIn, const char *verb, char out[256]) {
     for (int pi = 0; pi < 3; pi++) { fprintf(bf, " \"%s\": {\n", pN[pi]); for (size_t k = 0u; k < ne; k++) { size_t ix = 0u; while (strcmp(ms[ix].id, ord[k].id)) ix++; fprintf(bf, "  \"%s\": \"%s\"%s\n", ord[k].id, pS[pi]->c.e[pS[pi]->idx[ix]].nm, k + 1u < ne ? "," : ""); } fprintf(bf, " }%s\n", pi < 2 ? "," : ""); }
     fputs("}\n", bf); fclose(bf); free(ord);
     Verdict v = reportGate(cand, &rb, &pb, &ob, judged ? ref : NULL);
-    bool promote = !judged || ((v.ident || (v.lo >= -OAK_MARGIN && !v.guard)) && (((v.lo > 0.0 && !v.guard) && ratio >= 1.0) || ratio >= 1.0 + OAK_MARGIN));
-    if (!judged) printf("Steps/s: %s\n", fmtCommas(cand->sps)); else printf("Steps/s: %s recorded; paired speed against best: %.4fx\n", fmtCommas(cand->sps), ratio);
+    double recorded = cand->sps; bool atMark = !judged || recorded >= ref->sps;
+    bool promote = !judged || (atMark && (v.ident || (v.lo >= -OAK_MARGIN && !v.guard)) && (((v.lo > 0.0 && !v.guard) && ratio >= 1.0) || ratio >= 1.0 + OAK_MARGIN));
+    if (!judged) printf("Steps/s: %s\n", fmtCommas(recorded)); else printf("Steps/s: %s recorded against the best's %s; paired speed against best: %.4fx\n", fmtCommas(recorded), fmtCommas(ref->sps), ratio);
     fflush(stdout); rcFree(&rb.c); free(rb.idx); rcFree(&pb.c); free(pb.idx); rcFree(&ob.c); free(ob.idx); freeRec(cand);
     if (promote) { const char *l = pf("%s\n", tid); writeAll(bp, l, strlen(l)); unlink(pf("%s/tries/champion", BENCH)); snprintf(out, 256u, "%s: %s", judged ? "PROMOTE" : "ADOPT: best is", tid); }
+    else if (!atMark) die("REJECT: recorded %s steps/s, below the best's %s; best stays %s", fmtCommas(recorded), fmtCommas(ref->sps), bestId);
     else die("REJECT: best stays %s", bestId);
 done:
     for (size_t i = 0u; i < ne; i++) { free(ms[i].id); free(ms[i].cat); } free(ms); freeRec(ref);
@@ -899,7 +901,8 @@ static void cmdRadar(void) {
         {"Nov 20, 2026", "Gemini Neon", "#3b82f6", 9325948.0, 0.552383, {0.672955, 0.619074, 0.607066, 0.887465, 0.848672, 0.302466, 0.272424, 0.383059}},
         {"Nov 20, 2026", "Gemini Neon", "#3b82f6", 11725835.0, 0.555341, {0.692757, 0.619074, 0.607066, 0.887465, 0.848877, 0.302466, 0.273073, 0.383053}},
         {"Nov 21, 2026", "Gemini Neon", "#3b82f6", 12197512.863, 0.5559800397366652, {0.6927573851102649, 0.6243956582111366, 0.6051892855762316, 0.8877230466056998, 0.851861989293629, 0.3024661016914101, 0.27307342473237917, 0.3830650126651776}},
-        {"Dec 11, 2026", "Codex \xc2\xb7 GPT 6.3 Astra", "#14b8a6", 12828237.369, 0.5560, {0.6928, 0.6244, 0.6052, 0.8877, 0.8519, 0.3025, 0.2731, 0.3831}}
+        {"Dec 11, 2026", "Codex \xc2\xb7 GPT 6.3 Astra", "#14b8a6", 12828237.369, 0.5560, {0.6928, 0.6244, 0.6052, 0.8877, 0.8519, 0.3025, 0.2731, 0.3831}},
+        {"Dec 12, 2026", "Claude Fable 5.2", "#c026d3", 14271686.580, 0.5560, {0.6928, 0.6244, 0.6052, 0.8877, 0.8519, 0.3025, 0.2731, 0.3831}}
     };
     enum { HISTORY = sizeof HIST / sizeof HIST[0] };
     char *best = readLine(pf("%s/best", REPO)); Rec *oak = loadRec(pf("%s/%s", BENCH, best)); JV *lk = jFile(pf("%s/%s/baselines.json", BENCH, best)); RCache rc = {0};
@@ -919,7 +922,7 @@ static void cmdRadar(void) {
     RadarStep M[HISTORY + 1];
     memcpy(M, HIST, sizeof HIST);
     const int current = HISTORY;
-    M[current] = (RadarStep){ "Current best", "Claude Fable 5.2", "#c026d3", sps[0], ax[8][0], {0} };
+    M[current] = (RadarStep){ "Current best", "Claude Opus 5.5", "#6366f1", sps[0], ax[8][0], {0} };
     for (int i = 0; i < 8; i++) M[current].axes[i] = ax[i][0];
     char *svg = xdup(pf("%s/oak-performance-radar.svg", REPO)), *tmpSvg = xdup(pf("%s/.oak-performance-radar.%d.svg", REPO, (int)getpid()));
     FILE *sf = fopen(tmpSvg, "wb"); if (!sf) { free(tmpSvg); free(svg); die("radar svg"); }

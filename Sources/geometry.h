@@ -13,6 +13,7 @@ _Static_assert(OAK_CAPACITY % 4u == 0u, "");
 #define OAK_UNITS (OAK_CAPACITY)
 #define OAK_FANIN (32u)
 #define OAK_FANIN_BLOCKS (OAK_FANIN / 4u)
+#define OAK_WINDOW_SETS (OAK_UNITS / 2u)
 #define OAK_PERMS 4u
 _Static_assert(OAK_FANIN % 8u == 0u, "");
 _Static_assert(OAK_UNITS % 8u == 0u, "");
@@ -35,7 +36,11 @@ _Static_assert(OAK_INPUTS(1u) >= OAK_FANIN, "");
 #define OAK_TABLE (1u << OAK_TABLE_BITS)
 #define OAK_TRACKED_TUPLES (2u * (1u + OAK_TRACE_LEVELS))
 #define OAK_TUPLES (OAK_TRACKED_TUPLES + OAK_TRACE_LEVELS)
-#define OAK_CELLS (OAK_TUPLES + 2u * OAK_OBSERVATION_LIMIT)
+#define OAK_DELAY_LINE (1u << OAK_TRACE_LEVELS)
+#define OAK_TAP_LAG(level) (2u << (level))
+_Static_assert(OAK_TAP_LAG(OAK_TRACE_LEVELS - 1u) == OAK_DELAY_LINE, "");
+#define OAK_TAPS (2u * OAK_TRACE_LEVELS)
+#define OAK_CELLS (OAK_TUPLES + 2u * OAK_OBSERVATION_LIMIT + OAK_TAPS)
 #define OAK_CELL_STRIDE 8u
 #define OAK_HEADS 3u
 #define OAK_KEYS 2u

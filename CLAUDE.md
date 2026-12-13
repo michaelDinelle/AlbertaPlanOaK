@@ -52,6 +52,7 @@ When a rule drifts from the cited research, fix the rule — never preserve folk
 17. **Push discipline.** Never push to `main` and never push without explicit user authorization; once authorized for the active feature branch, push each promoted wave commit cleanly. Benchmark recordings stay local and are ignored by Git. Nothing uploads them.
 18. **Never call `clear_session`** (`mcp__ccd_session_mgmt__clear_session`). It wipes the whole conversation.
 19. **Strict wave discipline (`wave → promote → next wave`).** A wave is strictly one promoted `best` via full 32-seed `./fleet`, never an unpromoted `./fleet try` batch. Never sit on a verified promotable candidate (`>= 1.01x` bit-exact speedup or `BETTER` reward at `>= 1.00x` paired speed) to chase extra bundled tries: promote it immediately via full 32-seed `./fleet`, run `./fleet radar`, commit (and push if authorized on the active branch), and only then start the next wave strictly off the newly promoted `best`. Always probe against frozen `<best>/oak` so speed never drifts from `best`. Never run `./fleet trace` (`xctrace`) unattended without a hard timeout; use `objdump -d` for hot-function instruction and stack-spill inspection during autonomous runs.
+20. **The best's recorded throughput is a high-water mark.** A candidate promotes only when its own recording's steps/s is at least the best's; the gate refuses anything lower, whatever its paired speed or reward. Machine load is never a reason: an improvement must be large enough to print above the mark.
 
 
 ## Performance: timing (verified 2026-09-21)
