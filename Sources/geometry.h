@@ -6,41 +6,44 @@
 
 _Static_assert(OAK_CAPACITY % 4u == 0u, "");
 
-#define OAK_TRACE_LEVELS 7u
+#define OAK_TAP_LEVELS 7u
+#define OAK_TRACE_LEVELS_OF(obs) ((OAK_CAPACITY / (obs)) >= (1u + OAK_TAP_LEVELS) ? OAK_TAP_LEVELS : 3u)
 #define OAK_ACTION_PARAMS (2u * OAK_ENV_ACT_MAX)
 #define OAK_POLICY_MAX OAK_ENV_ACT_MAX
 #define OAK_OBSERVATION_LIMIT OAK_ENV_OBS_MAX
-#define OAK_UNITS (OAK_CAPACITY)
-#define OAK_FANIN (32u)
-#define OAK_FANIN_BLOCKS (OAK_FANIN / 4u)
-#define OAK_WINDOW_SETS (OAK_UNITS / 2u)
-#define OAK_PERMS 4u
-_Static_assert(OAK_FANIN % 8u == 0u, "");
+#define OAK_UNITS ((OAK_CAPACITY * 5u) / 8u)
+#define OAK_FANIN_MIN 16u
+#define OAK_FANIN 32u
+#define OAK_UNIT_GROUPS 3u
+_Static_assert(OAK_FANIN % 4u == 0u, "");
+_Static_assert(OAK_FANIN_MIN % 4u == 0u, "");
 _Static_assert(OAK_UNITS % 8u == 0u, "");
-#define OAK_PROJECTED_COUNT(obs) ((obs) + OAK_ACTION_PARAMS + 2u)
-#define OAK_PROJECTED(obs) (((OAK_PROJECTED_COUNT(obs) + 3u) / 4u) * 4u)
-#define OAK_INPUTS_RAW(obs) (((OAK_PROJECTED(obs) + (obs) * OAK_TRACE_LEVELS + 7u) / 8u) * 8u)
-#define OAK_INPUTS(obs) (OAK_INPUTS_RAW(obs) < OAK_FANIN ? OAK_FANIN : OAK_INPUTS_RAW(obs))
-#define OAK_PROJECTED_MAX OAK_PROJECTED(OAK_OBSERVATION_LIMIT)
-#define OAK_INPUT_MAX OAK_INPUTS(OAK_OBSERVATION_LIMIT)
-#define OAK_SOURCES_MAX (OAK_PROJECTED_COUNT(OAK_OBSERVATION_LIMIT) + OAK_TRACE_LEVELS * OAK_OBSERVATION_LIMIT)
-#define OAK_PERM_STRIDE (((OAK_SOURCES_MAX + 4u + 3u) / 4u) * 4u)
+#define OAK_PROJECTED_COUNT(obs, acts) ((obs) + (acts) + 2u)
+#define OAK_PROJECTED(obs, acts) (((OAK_PROJECTED_COUNT(obs, acts) + 3u) / 4u) * 4u)
+#define OAK_LIVE_INPUTS(obs, acts) (OAK_PROJECTED(obs, acts) + (obs) * OAK_TRACE_LEVELS_OF(obs))
+#define OAK_FANIN_OF(obs, acts) ((OAK_PROJECTED(obs, acts) + (obs) <= OAK_FANIN_MIN && (OAK_LIVE_INPUTS(obs, acts) <= OAK_FANIN_MIN || OAK_LIVE_INPUTS(obs, acts) > OAK_FANIN)) ? OAK_FANIN_MIN : OAK_FANIN)
+#define OAK_INPUTS_RAW(obs, acts) (((OAK_LIVE_INPUTS(obs, acts) + 7u) / 8u) * 8u)
+#define OAK_INPUTS(obs, acts) (OAK_INPUTS_RAW(obs, acts) < OAK_FANIN_OF(obs, acts) ? OAK_FANIN_OF(obs, acts) : OAK_INPUTS_RAW(obs, acts))
+#define OAK_INPUT_MAX OAK_INPUTS(OAK_OBSERVATION_LIMIT, OAK_POLICY_MAX)
 #define OAK_FEATURE_MAX (OAK_INPUT_MAX + OAK_UNITS)
-_Static_assert(OAK_INPUTS(1u) >= OAK_FANIN, "");
-#define OAK_FEATURE_TIMESCALE (OAK_CAPACITY * (1u + OAK_TRACE_LEVELS))
+_Static_assert(OAK_INPUTS(1u, 1u) >= OAK_FANIN_MIN, "");
+_Static_assert(OAK_INPUTS(8u, OAK_POLICY_MAX) <= OAK_INPUT_MAX && OAK_INPUTS(16u, OAK_POLICY_MAX) <= OAK_INPUT_MAX, "");
+#define OAK_FEATURE_TIMESCALE (OAK_CAPACITY * (1u + OAK_TAP_LEVELS))
 #define OAK_ELIGIBILITY_DECAY 0.5f
 #define OAK_DYNA_PREDS 4u
-#define OAK_DYNA_STEPS (2u * OAK_DYNA_PREDS)
-#define OAK_DYNA_QUEUE (2u * (1u + OAK_TRACE_LEVELS))
+#define OAK_DYNA_STEPS 2u
+#define OAK_DYNA_QUEUE (2u * (1u + OAK_TAP_LEVELS))
 #define OAK_TABLE_BITS 14u
 #define OAK_TABLE (1u << OAK_TABLE_BITS)
-#define OAK_TRACKED_TUPLES (2u * (1u + OAK_TRACE_LEVELS))
-#define OAK_TUPLES (OAK_TRACKED_TUPLES + OAK_TRACE_LEVELS)
-#define OAK_DELAY_LINE (1u << OAK_TRACE_LEVELS)
+#define OAK_TUPLES_OF(tl) ((tl) == OAK_TAP_LEVELS ? (3u * (tl) + 2u) : (2u * (1u + (tl))))
+#define OAK_TUPLES_MAX OAK_TUPLES_OF(OAK_TAP_LEVELS)
+#define OAK_DELAY_LINE (1u << OAK_TAP_LEVELS)
 #define OAK_TAP_LAG(level) (2u << (level))
-_Static_assert(OAK_TAP_LAG(OAK_TRACE_LEVELS - 1u) == OAK_DELAY_LINE, "");
-#define OAK_TAPS (2u * OAK_TRACE_LEVELS)
-#define OAK_CELLS (OAK_TUPLES + 2u * OAK_OBSERVATION_LIMIT + OAK_TAPS)
+_Static_assert(OAK_TAP_LAG(OAK_TAP_LEVELS - 1u) == OAK_DELAY_LINE, "");
+#define OAK_TAPS (2u * OAK_TAP_LEVELS)
+#define OAK_CELLS (OAK_TUPLES_MAX + OAK_OBSERVATION_LIMIT + OAK_TAPS)
+#define OAK_CH_BINS 7u
+#define OAK_CH_CELLS (OAK_OBSERVATION_LIMIT * OAK_CH_BINS)
 #define OAK_CELL_STRIDE 8u
 #define OAK_HEADS 3u
 #define OAK_KEYS 2u
@@ -50,7 +53,7 @@ _Static_assert(OAK_ARMS <= 8u, "");
 #define OAK_EXACT_BITS 15u
 _Static_assert(OAK_EXACT_BITS <= 16u, "");
 #define OAK_EXACT (1u << OAK_EXACT_BITS)
-#define OAK_HIST_BITS 14u
+#define OAK_HIST_BITS 15u
 #define OAK_HIST (1u << OAK_HIST_BITS)
 #define OAK_QROW (2u * OAK_CELL_STRIDE)
 #define OAK_PLAN_BUDGET (2u * OAK_FEATURE_TIMESCALE)
@@ -59,19 +62,23 @@ _Static_assert(OAK_CELL_STRIDE > OAK_POLICY_MAX, "");
 #define OAK_ACTOR_ALPHA_DENOM ((float)(OAK_ACTION_PARAMS * OAK_CAPACITY))
 
 typedef struct {
-    uint32_t projected, inputs, features;
-    float trackingRate, metaRate, ridgeFloor, hiddenRate;
+    uint32_t projected, inputs, features, fanIn, traceLevels, tuples;
+    float trackingRate, metaRate, ridgeFloor, hiddenRate, gradFloor;
 } OakGeometry;
 
-static inline OakGeometry oak_geometry(uint32_t obs) {
+static inline OakGeometry oak_geometry(uint32_t obs, uint32_t acts) {
     OakGeometry g;
-    g.projected = OAK_PROJECTED(obs);
-    g.inputs = OAK_INPUTS(obs);
+    g.projected = OAK_PROJECTED(obs, acts);
+    g.fanIn = OAK_FANIN_OF(obs, acts);
+    g.traceLevels = OAK_TRACE_LEVELS_OF(obs);
+    g.tuples = OAK_TUPLES_OF(g.traceLevels);
+    g.inputs = OAK_INPUTS(obs, acts);
     g.features = g.inputs + OAK_UNITS;
     g.trackingRate = 1.0f / (float)OAK_FEATURE_TIMESCALE;
     g.metaRate = g.trackingRate / (float)(OAK_FEATURE_TIMESCALE + OAK_ACTION_PARAMS);
     g.ridgeFloor = 1.0f / (float)(2u * OAK_CAPACITY);
     g.hiddenRate = sqrtf(g.trackingRate * g.ridgeFloor);
+    g.gradFloor = 1.0f / (float)OAK_FANIN;
     return g;
 }
 

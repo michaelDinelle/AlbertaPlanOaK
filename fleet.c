@@ -278,7 +278,7 @@ static void runJobs(CJob *ms, size_t nm, char **fl, size_t nf, const char *tree)
 static void hashGroup(const char *tree, const char *bk, size_t bl, const char *const *ps, size_t n, uint8_t o[32]) { CC_SHA256_CTX c; CC_SHA256_Init(&c); CC_SHA256_Update(&c, bk, (CC_LONG)bl); for (size_t i = 0u; i < n; i++) hashEntry(&c, tree, ps[i]); CC_SHA256_Final(o, &c); }
 static void buildTree(const char *tree, bool verb) {
     mkdirP(pf("%s/.build", tree)); mkdirP(pf("%s/.build/cache/obj", REPO)); mkdirP(pf("%s/.build/cache/thinlto", REPO)); mkdirP(pf("%s/.build/cache/cat", REPO));
-    static const char ORD[] = "_oak_act\n_perceive\n_encode\n_evaluate\n_learn\n_learnTable\n_dynaSweep\n_sampleAction\n_planAction\n_rotate\n_worker\n_env_step\n";
+    static const char ORD[] = "_oak_act\n_lane_window\n_perceive\n_projectUnits16\n_projectUnits20\n_projectUnits32\n_encode\n_evaluate\n_learn\n_decayPolicyTraceOnly\n_learnTables\n_dynaSweep\n_sampleAction\n_sampleTableAction\n_planAction\n_rotate\n_worker\n_env_step\n";
     writeAll(pf("%s/.build/hot.order", tree), ORD, sizeof ORD - 1u); uint64_t cl = 128u; size_t cls = sizeof cl, bkl = 0u, nm = 0u; sysctlbyname("hw.cachelinesize", &cl, &cls, NULL, 0u);
     char af[48], *tc = tcFingerprint(), *bk = NULL, catDg[65], catKey[65], catH[PATH_MAX], catA[PATH_MAX]; snprintf(af, sizeof af, "-falign-functions=%llu", (unsigned long long)cl);
     const char *ce[] = { "Sources/env.c","Sources/env.h","Sources/rng.h","Sources/portable.h","Sources/envs" }; digestEntries(tree, ce, 5u, catDg);
@@ -902,7 +902,8 @@ static void cmdRadar(void) {
         {"Nov 20, 2026", "Gemini Neon", "#3b82f6", 11725835.0, 0.555341, {0.692757, 0.619074, 0.607066, 0.887465, 0.848877, 0.302466, 0.273073, 0.383053}},
         {"Nov 21, 2026", "Gemini Neon", "#3b82f6", 12197512.863, 0.5559800397366652, {0.6927573851102649, 0.6243956582111366, 0.6051892855762316, 0.8877230466056998, 0.851861989293629, 0.3024661016914101, 0.27307342473237917, 0.3830650126651776}},
         {"Dec 11, 2026", "Codex \xc2\xb7 GPT 6.3 Astra", "#14b8a6", 12828237.369, 0.5560, {0.6928, 0.6244, 0.6052, 0.8877, 0.8519, 0.3025, 0.2731, 0.3831}},
-        {"Dec 12, 2026", "Claude Fable 5.2", "#c026d3", 14271686.580, 0.5560, {0.6928, 0.6244, 0.6052, 0.8877, 0.8519, 0.3025, 0.2731, 0.3831}}
+        {"Dec 12, 2026", "Claude Fable 5.2", "#c026d3", 14271686.580, 0.5560, {0.6928, 0.6244, 0.6052, 0.8877, 0.8519, 0.3025, 0.2731, 0.3831}},
+        {"Dec 13, 2026", "Claude Opus 5.5", "#6366f1", 16812978.286, 0.5830, {0.6814, 0.6540, 0.7836, 0.9018, 0.8537, 0.3002, 0.2721, 0.3828}}
     };
     enum { HISTORY = sizeof HIST / sizeof HIST[0] };
     char *best = readLine(pf("%s/best", REPO)); Rec *oak = loadRec(pf("%s/%s", BENCH, best)); JV *lk = jFile(pf("%s/%s/baselines.json", BENCH, best)); RCache rc = {0};
@@ -922,7 +923,7 @@ static void cmdRadar(void) {
     RadarStep M[HISTORY + 1];
     memcpy(M, HIST, sizeof HIST);
     const int current = HISTORY;
-    M[current] = (RadarStep){ "Current best", "Claude Opus 5.5", "#6366f1", sps[0], ax[8][0], {0} };
+    M[current] = (RadarStep){ "Current best", "Gemini Neon", "#3b82f6", sps[0], ax[8][0], {0} };
     for (int i = 0; i < 8; i++) M[current].axes[i] = ax[i][0];
     char *svg = xdup(pf("%s/oak-performance-radar.svg", REPO)), *tmpSvg = xdup(pf("%s/.oak-performance-radar.%d.svg", REPO, (int)getpid()));
     FILE *sf = fopen(tmpSvg, "wb"); if (!sf) { free(tmpSvg); free(svg); die("radar svg"); }

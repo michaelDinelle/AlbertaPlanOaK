@@ -1,4 +1,5 @@
 #include <pthread.h>
+#include <pthread/qos.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -15,7 +16,7 @@
 _Static_assert(OAK_LANES == 1u, "");
 
 typedef struct {
-    uint32_t policy, steps, firstSeed, seeds, windows, laneCount, stateWords;
+    uint32_t policy, steps, firstSeed, seeds, windows, laneCount, stateWords, maxExtraWords;
     size_t cacheLine;
     Lane *lanes;
     const EnvSpec **specs;
@@ -68,7 +69,7 @@ static uint32_t policyNamed(const char *name) {
     return 0u;
 }
 
-static void allocateRun(Run *run) {
+static void allocateRun(Run *run, int sharedExtra) {
     run->windows = (run->steps + OAK_WINDOW - 1u) / OAK_WINDOW;
     size_t cacheLineSize = sizeof run->cacheLine;
     if (sysctlbyname("hw.cachelinesize", &run->cacheLine, &cacheLineSize, 0, 0) != 0 ||
@@ -76,49 +77,63 @@ static void allocateRun(Run *run) {
     uint32_t wordsPerLine = (uint32_t)(run->cacheLine / sizeof(uint32_t));
     run->stateWords = ((policy_stateWords(run->policy) + wordsPerLine - 1u) / wordsPerLine) * wordsPerLine;
     uint64_t extraTotal = 0u;
+    uint32_t maxExtra = 0u;
     for (uint32_t i = 0u; i < run->laneCount; i++) {
-        run->lanes[i].extraOffset = (uint32_t)extraTotal;
-        extraTotal += run->specs[i] ? env_extraWords(run->lanes[i].env, run->steps) : 0u;
+        uint32_t ew = run->specs[i] ? env_extraWords(run->lanes[i].env, run->steps) : 0u;
+        run->lanes[i].extraOffset = sharedExtra ? (uint32_t)extraTotal : ew;
+        extraTotal += ew;
+        if (ew > maxExtra) maxExtra = ew;
     }
-    if (extraTotal > 0xffffffffull) die("fleet exceeds the 32-bit word address space");
-    run->extra = calloc((size_t)extraTotal + 1u, sizeof(uint32_t));
+    run->maxExtraWords = ((maxExtra + wordsPerLine - 1u) / wordsPerLine) * wordsPerLine;
+    if (sharedExtra) {
+        if (extraTotal > 0xffffffffull) die("fleet exceeds the 32-bit word address space");
+        run->extra = calloc((size_t)extraTotal + 1u, sizeof(uint32_t));
+        if (!run->extra) die("out of memory");
+    }
     run->shared = calloc((size_t)env_sharedWords() + 1u, sizeof(float));
     run->rewardSum = calloc((size_t)run->windows * run->laneCount, sizeof(float));
-    if (!run->extra || !run->shared || !run->rewardSum) die("out of memory");
+    if (!run->shared || !run->rewardSum) die("out of memory");
     env_buildShared(run->shared, run->specs, run->laneCount);
 }
 
-static uint32_t *laneState(const Run *run) {
-    uint32_t *state;
-    if (posix_memalign((void **)&state, run->cacheLine, ((size_t)run->stateWords + 1u) * sizeof(uint32_t)) != 0) die("out of memory");
-    return state;
+static uint32_t *laneBuffer(const Run *run, size_t words) {
+    uint32_t *buf;
+    if (posix_memalign((void **)&buf, run->cacheLine, (words + 1u) * sizeof(uint32_t)) != 0) die("out of memory");
+    return buf;
 }
 
-static void runLane(Run *run, uint32_t laneIndex, uint32_t *state) {
+static void runLane(Run *run, uint32_t laneIndex, uint32_t *state, uint32_t *extra, float *localSum) {
     uint32_t lane = 0u;
     Lane working = run->lanes[laneIndex];
     Lane *l = &working;
-    uint32_t *extra = run->extra + l->extraOffset;
+    uint32_t ew = l->extraOffset;
+    if (ew) memset(extra, 0, (size_t)ew * sizeof(uint32_t));
     const float *shared = run->shared + env_sharedOffset(l->env);
     float ctrl[OAK_ENV_ACT_MAX];
     lane_init(l, lane, run->steps, state, extra, shared, run->policy);
     for (uint32_t window = 0u; window < run->windows; window++) {
         uint32_t end = (window + 1u) * OAK_WINDOW < run->steps ? (window + 1u) * OAK_WINDOW : run->steps;
         lane_window(l, lane, state, extra, shared, run->policy, end, ctrl);
-        run->rewardSum[(size_t)window * run->laneCount + laneIndex] = l->tally.sum;
+        localSum[window] = l->tally.sum;
     }
+    for (uint32_t window = 0u; window < run->windows; window++)
+        run->rewardSum[(size_t)window * run->laneCount + laneIndex] = localSum[window];
     run->lanes[laneIndex] = working;
 }
 
-static void *worker(void *arg) {
+static __attribute__((no_stack_protector)) void *worker(void *arg) {
     Run *run = (Run *)arg;
-    uint32_t *state = laneState(run);
+    uint32_t *state = laneBuffer(run, run->stateWords);
+    uint32_t *extra = laneBuffer(run, run->maxExtraWords);
+    float *localSum = (float *)laneBuffer(run, run->windows);
     flushToZero();
     for (;;) {
-        uint32_t slot = atomic_fetch_add(&run->next, 1u);
+        uint32_t slot = atomic_fetch_add_explicit(&run->next, 1u, memory_order_relaxed);
         if (slot >= run->laneCount) break;
-        runLane(run, run->order[slot], state);
+        runLane(run, run->order[slot], state, extra, localSum);
     }
+    free(localSum);
+    free(extra);
     free(state);
     return 0;
 }
@@ -216,7 +231,7 @@ static int record(int argc, char **argv, uint32_t firstSeed, uint32_t seeds, int
         for (uint32_t i = 0u; i < OAK_ENV_TABLE_COUNT; i++) envs[envCount++] = env_at(i);
     }
     scheduleLanes(&run, envs, envCount);
-    allocateRun(&run);
+    allocateRun(&run, 0);
     char started[32], finished[32];
     timestamp(started, sizeof started);
     char series[4096];
@@ -226,11 +241,15 @@ static int record(int argc, char **argv, uint32_t firstSeed, uint32_t seeds, int
     long cores = sysconf(_SC_NPROCESSORS_ONLN);
     if (cores < 1) cores = 1;
     pthread_t *threads = calloc((size_t)cores, sizeof(pthread_t));
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INITIATED, 0);
     signal(SIGTSTP, onPause);
     signal(SIGCONT, onResume);
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
-    for (long i = 0; i < cores; i++) pthread_create(&threads[i], 0, worker, &run);
+    for (long i = 0; i < cores; i++) pthread_create(&threads[i], &attr, worker, &run);
+    pthread_attr_destroy(&attr);
     for (long i = 0; i < cores; i++) pthread_join(threads[i], 0);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     double seconds = secondsBetween(&t0, &t1) - pausedSeconds;
@@ -330,8 +349,8 @@ static int replay(int argc, char **argv) {
     run.laneCount = 1u;
     run.lanes = &lane;
     run.specs = &spec;
-    allocateRun(&run);
-    uint32_t *state = laneState(&run);
+    allocateRun(&run, 1);
+    uint32_t *state = laneBuffer(&run, run.stateWords);
     flushToZero();
     const float *shared = run.shared + env_sharedOffset(spec->id);
     lane_init(&lane, 0u, run.steps, state, run.extra, shared, run.policy);
