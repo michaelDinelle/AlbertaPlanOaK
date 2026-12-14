@@ -191,7 +191,7 @@ static void scheduleLanes(Run *run, const EnvSpec *const *envs, uint32_t envCoun
     LaneOrder *ord = calloc(run->laneCount, sizeof(LaneOrder));
     uint32_t lane = 0u;
     for (uint32_t e = 0u; e < envCount; e++) {
-        uint32_t cost = (envs[e]->obs + 8u) * (envs[e]->actions + 2u) * (envs[e]->box ? 2u : 3u);
+        uint32_t cost = (envs[e]->obs + 8u) * (envs[e]->actions + 2u) * (envs[e]->box ? 4u : 3u) + envs[e]->words * 32u;
         for (uint32_t s = 0u; s < run->seeds; s++, lane++) {
             run->lanes[lane].env = envs[e]->id;
             run->lanes[lane].seed = envs[e]->seedStart + run->firstSeed + s;

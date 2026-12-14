@@ -74,9 +74,13 @@ static inline __attribute__((always_inline)) void lane_run(Lane *l, uint32_t lan
     l->tally = t;
 }
 
+static __attribute__((noinline, no_stack_protector)) void lane_run_oak(Lane *l, uint32_t lane, uint32_t *state, uint32_t *extra, const float *shared, uint32_t end, float *ctrl) {
+    lane_run(l, lane, state, extra, shared, POLICY_OAK, end, ctrl);
+}
+
 static inline void lane_window(Lane *l, uint32_t lane, uint32_t *state, uint32_t *extra, const float *shared, uint32_t policy, uint32_t end, float *ctrl) {
     switch (policy) {
-        case POLICY_OAK: lane_run(l, lane, state, extra, shared, POLICY_OAK, end, ctrl); return;
+        case POLICY_OAK: lane_run_oak(l, lane, state, extra, shared, end, ctrl); return;
         case POLICY_PPO: lane_run(l, lane, state, extra, shared, POLICY_PPO, end, ctrl); return;
         case POLICY_RANDOM: lane_run(l, lane, state, extra, shared, POLICY_RANDOM, end, ctrl); return;
         default: lane_run(l, lane, state, extra, shared, POLICY_ORACLE, end, ctrl); return;
