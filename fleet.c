@@ -1,5 +1,8 @@
 #define _DARWIN_C_SOURCE
 #include <CommonCrypto/CommonDigest.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <CoreGraphics/CoreGraphics.h>
+#include <CoreText/CoreText.h>
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -278,7 +281,7 @@ static void runJobs(CJob *ms, size_t nm, char **fl, size_t nf, const char *tree)
 static void hashGroup(const char *tree, const char *bk, size_t bl, const char *const *ps, size_t n, uint8_t o[32]) { CC_SHA256_CTX c; CC_SHA256_Init(&c); CC_SHA256_Update(&c, bk, (CC_LONG)bl); for (size_t i = 0u; i < n; i++) hashEntry(&c, tree, ps[i]); CC_SHA256_Final(o, &c); }
 static void buildTree(const char *tree, bool verb) {
     mkdirP(pf("%s/.build", tree)); mkdirP(pf("%s/.build/cache/obj", REPO)); mkdirP(pf("%s/.build/cache/thinlto", REPO)); mkdirP(pf("%s/.build/cache/cat", REPO));
-    static const char ORD[] = "_oak_act\n_perceive\n_encode\n_evaluate\n_learn\n_learnTable\n_dynaSweep\n_sampleAction\n_planAction\n_rotate\n_worker\n_env_step\n";
+    static const char ORD[] = "_oak_act\n_lane_run_oak\n_lane_window\n_perceive\n_projectUnits16\n_projectUnits32\n_encode\n_evaluate\n_learn\n_decayPolicyTraceOnly\n_updatePolicyFallback\n_learnExactAndHist\n_learnExactTable\n_learnHistTable\n_claimRow\n_dynaSweep\n_sampleAction\n_sampleTableAction\n_sampleBoxAction\n_planAction\n_loadTieWords\n_philox4\n_rotate\n_oak_init\n_worker\n_env_step\n";
     writeAll(pf("%s/.build/hot.order", tree), ORD, sizeof ORD - 1u); uint64_t cl = 128u; size_t cls = sizeof cl, bkl = 0u, nm = 0u; sysctlbyname("hw.cachelinesize", &cl, &cls, NULL, 0u);
     char af[48], *tc = tcFingerprint(), *bk = NULL, catDg[65], catKey[65], catH[PATH_MAX], catA[PATH_MAX]; snprintf(af, sizeof af, "-falign-functions=%llu", (unsigned long long)cl);
     const char *ce[] = { "Sources/env.c","Sources/env.h","Sources/rng.h","Sources/portable.h","Sources/envs" }; digestEntries(tree, ce, 5u, catDg);
@@ -635,10 +638,12 @@ static void execJob(const char *treeIn, const char *verb, char out[256]) {
     for (int pi = 0; pi < 3; pi++) { fprintf(bf, " \"%s\": {\n", pN[pi]); for (size_t k = 0u; k < ne; k++) { size_t ix = 0u; while (strcmp(ms[ix].id, ord[k].id)) ix++; fprintf(bf, "  \"%s\": \"%s\"%s\n", ord[k].id, pS[pi]->c.e[pS[pi]->idx[ix]].nm, k + 1u < ne ? "," : ""); } fprintf(bf, " }%s\n", pi < 2 ? "," : ""); }
     fputs("}\n", bf); fclose(bf); free(ord);
     Verdict v = reportGate(cand, &rb, &pb, &ob, judged ? ref : NULL);
-    bool promote = !judged || ((v.ident || (v.lo >= -OAK_MARGIN && !v.guard)) && (((v.lo > 0.0 && !v.guard) && ratio >= 1.0) || ratio >= 1.0 + OAK_MARGIN));
-    if (!judged) printf("Steps/s: %s\n", fmtCommas(cand->sps)); else printf("Steps/s: %s recorded; paired speed against best: %.4fx\n", fmtCommas(cand->sps), ratio);
+    double recorded = cand->sps; bool atMark = !judged || recorded >= ref->sps;
+    bool promote = !judged || (atMark && (v.ident || (v.lo >= -OAK_MARGIN && !v.guard)) && (((v.lo > 0.0 && !v.guard) && ratio >= 1.0) || ratio >= 1.0 + OAK_MARGIN));
+    if (!judged) printf("Steps/s: %s\n", fmtCommas(recorded)); else printf("Steps/s: %s recorded against the best's %s; paired speed against best: %.4fx\n", fmtCommas(recorded), fmtCommas(ref->sps), ratio);
     fflush(stdout); rcFree(&rb.c); free(rb.idx); rcFree(&pb.c); free(pb.idx); rcFree(&ob.c); free(ob.idx); freeRec(cand);
     if (promote) { const char *l = pf("%s\n", tid); writeAll(bp, l, strlen(l)); unlink(pf("%s/tries/champion", BENCH)); snprintf(out, 256u, "%s: %s", judged ? "PROMOTE" : "ADOPT: best is", tid); }
+    else if (!atMark) die("REJECT: recorded %s steps/s, below the best's %s; best stays %s", fmtCommas(recorded), fmtCommas(ref->sps), bestId);
     else die("REJECT: best stays %s", bestId);
 done:
     for (size_t i = 0u; i < ne; i++) { free(ms[i].id); free(ms[i].cat); } free(ms); freeRec(ref);
@@ -685,10 +690,24 @@ static void followJob(const char *dir, const char *self) {
 
 static const char *const CT[8] = {"control","navigation","memory","decision","prediction","world","games","puzzles"};
 typedef struct { const char *date, *era, *col; double sps, overall, axes[8]; } RadarStep;
-typedef struct { int seg; double u; } RFrame;
-typedef struct { int val, f0, f1; } RSpan;
+typedef struct { double r, g, b; } Rgb;
+typedef struct {
+    CTFontRef title, era, row, axis, sub, small, micro, pill, monoHero, monoRow, monoSmall;
+} RadarFonts;
+typedef struct {
+    int seg, eraA, eraB;
+    double u, prog, yOak, yPpo, yRnd, eraMix, ghostA[64];
+} RadarFrameState;
 static double clampD(double v, double lo, double hi) { return v < lo ? lo : v > hi ? hi : v; }
 static double smoothD(double u) { u = clampD(u, 0.0, 1.0); return u * u * (3.0 - 2.0 * u); }
+static double easeCubic(double u) { u = clampD(u, 0.0, 1.0); return u < 0.5 ? 4.0 * u * u * u : 1.0 - pow(-2.0 * u + 2.0, 3.0) * 0.5; }
+static double lerpD(double a, double b, double t) { return a + (b - a) * t; }
+static Rgb hexRgb(const char *h) {
+    unsigned v = 0u;
+    if (*h == '#') h++;
+    sscanf(h, "%x", &v);
+    return (Rgb){ ((v >> 16) & 255u) / 255.0, ((v >> 8) & 255u) / 255.0, (v & 255u) / 255.0 };
+}
 static void fmtClock(double sec, char *out, size_t n) {
     if (sec >= 86400.0) { double d = sec / 86400.0; snprintf(out, n, d >= 10.0 ? "%.0f days / fleet" : "%.1f days / fleet", d); }
     else if (sec >= 3600.0) snprintf(out, n, "%.1f hrs / fleet", sec / 3600.0);
@@ -696,192 +715,679 @@ static void fmtClock(double sec, char *out, size_t n) {
     else snprintf(out, n, "%.0f s / fleet", sec);
 }
 static double spsXPos(double t, double x0, double x1, int maxT) { return x0 + (t / (double)maxT) * (x1 - x0); }
-static double spsYPos(double sps, double y0, double y1) {
-    double lv = clampD(log10(sps > 1.0 ? sps : 1.0), 2.5, 7.35);
-    return y1 - ((lv - 2.5) / (7.35 - 2.5)) * (y1 - y0);
+static double spsYPos(double sps, double y0, double y1, double loLog, double hiLog) {
+    double lv = clampD(log10(sps > 1.0 ? sps : 1.0), loLog, hiLog);
+    return y1 - ((lv - loLog) / (hiLog - loLog)) * (y1 - y0);
 }
-static void svgPolyPts(FILE *f, const double axes[8], double cx, double cy, double R, double lo, double sp, const double ang[8]) {
+static CTFontRef makeRadarFont(const char *name, double sz) {
+    CFStringRef s = CFStringCreateWithCString(NULL, name, kCFStringEncodingUTF8);
+    CTFontRef f = CTFontCreateWithName(s, (CGFloat)sz, NULL);
+    CFRelease(s);
+    return f;
+}
+static RadarFonts loadRadarFonts(void) {
+    return (RadarFonts){
+        .title = makeRadarFont("HelveticaNeue-Bold", 23.0),
+        .era = makeRadarFont("HelveticaNeue-Bold", 18.0),
+        .row = makeRadarFont("HelveticaNeue-Medium", 12.8),
+        .axis = makeRadarFont("HelveticaNeue-Medium", 12.6),
+        .sub = makeRadarFont("HelveticaNeue", 11.4),
+        .small = makeRadarFont("HelveticaNeue-Medium", 10.6),
+        .micro = makeRadarFont("HelveticaNeue-Bold", 9.6),
+        .pill = makeRadarFont("HelveticaNeue-Bold", 10.2),
+        .monoHero = makeRadarFont("Menlo-Bold", 18.5),
+        .monoRow = makeRadarFont("Menlo-Bold", 12.5),
+        .monoSmall = makeRadarFont("Menlo-Regular", 10.8),
+    };
+}
+static void freeRadarFonts(RadarFonts *f) {
+    CFRelease(f->title); CFRelease(f->era); CFRelease(f->row); CFRelease(f->axis);
+    CFRelease(f->sub); CFRelease(f->small); CFRelease(f->micro); CFRelease(f->pill);
+    CFRelease(f->monoHero); CFRelease(f->monoRow); CFRelease(f->monoSmall);
+}
+static void setRgb(CGContextRef ctx, Rgb c, double a, bool stroke) {
+    if (stroke) CGContextSetRGBStrokeColor(ctx, c.r, c.g, c.b, a);
+    else CGContextSetRGBFillColor(ctx, c.r, c.g, c.b, a);
+}
+static double drawRadarText(CGContextRef ctx, CGColorSpaceRef cs, CTFontRef font, double x, double y, int align, Rgb c, double a, const char *fmt, ...) {
+    char buf[256];
+    va_list ap; va_start(ap, fmt); vsnprintf(buf, sizeof buf, fmt, ap); va_end(ap);
+    CFStringRef str = CFStringCreateWithCString(NULL, buf, kCFStringEncodingUTF8);
+    CGFloat comps[4] = { c.r, c.g, c.b, a };
+    CGColorRef col = CGColorCreate(cs, comps);
+    const void *keys[2] = { kCTFontAttributeName, kCTForegroundColorAttributeName };
+    const void *vals[2] = { font, col };
+    CFDictionaryRef attrs = CFDictionaryCreate(NULL, keys, vals, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFAttributedStringRef as = CFAttributedStringCreate(NULL, str, attrs);
+    CTLineRef line = CTLineCreateWithAttributedString(as);
+    double w = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+    double dx = align == 0 ? x : align == 1 ? x - w * 0.5 : x - w;
+    CGContextSetTextMatrix(ctx, CGAffineTransformMakeScale(1.0, -1.0));
+    CGContextSetTextPosition(ctx, dx, y);
+    CTLineDraw(line, ctx);
+    CFRelease(line); CFRelease(as); CFRelease(attrs); CGColorRelease(col); CFRelease(str);
+    return w;
+}
+static void addRoundRect(CGContextRef ctx, double x, double y, double w, double h, double r) {
+    if (r > w * 0.5) r = w * 0.5;
+    if (r > h * 0.5) r = h * 0.5;
+    CGMutablePathRef p = CGPathCreateMutable();
+    CGPathMoveToPoint(p, NULL, x + r, y);
+    CGPathAddLineToPoint(p, NULL, x + w - r, y);
+    CGPathAddArcToPoint(p, NULL, x + w, y, x + w, y + r, r);
+    CGPathAddLineToPoint(p, NULL, x + w, y + h - r);
+    CGPathAddArcToPoint(p, NULL, x + w, y + h, x + w - r, y + h, r);
+    CGPathAddLineToPoint(p, NULL, x + r, y + h);
+    CGPathAddArcToPoint(p, NULL, x, y + h, x, y + h - r, r);
+    CGPathAddLineToPoint(p, NULL, x, y + r);
+    CGPathAddArcToPoint(p, NULL, x, y, x + r, y, r);
+    CGPathCloseSubpath(p);
+    CGContextAddPath(ctx, p);
+    CGPathRelease(p);
+}
+static void addRadarPoly(CGContextRef ctx, const double axes[8], double cx, double cy, double R, double lo, double sp, const double ang[8]) {
     for (int i = 0; i < 8; i++) {
         double rd = R * clampD((axes[i] - lo) / sp, 0.0, 1.06);
-        fprintf(f, "%s%.1f,%.1f", i ? " " : "", cx + rd * cos(ang[i]), cy + rd * sin(ang[i]));
+        double px = cx + rd * cos(ang[i]), py = cy + rd * sin(ang[i]);
+        if (i == 0) CGContextMoveToPoint(ctx, px, py); else CGContextAddLineToPoint(ctx, px, py);
     }
+    CGContextClosePath(ctx);
 }
-static void svgDotsPath(FILE *f, const double axes[8], double cx, double cy, double R, double lo, double sp, const double ang[8]) {
-    for (int i = 0; i < 8; i++) {
-        double rd = R * clampD((axes[i] - lo) / sp, 0.0, 1.06);
-        fprintf(f, "M%.1f,%.1fh0", cx + rd * cos(ang[i]), cy + rd * sin(ang[i]));
-    }
+static void radarTargetYs(double ov, double ppoAll, double *yOak, double *yPpo, double *yRnd) {
+    double r0 = 136.0, g = 33.0;
+    int rk = ov > ppoAll ? 2 : ov > 0.0 ? 1 : 0;
+    *yPpo = r0 + (rk < 2 ? 1 : 2) * g;
+    *yRnd = r0 + (rk == 0 ? 2 : 3) * g;
+    *yOak = r0 + (rk == 0 ? 3 : rk == 1 ? 2 : 1) * g;
 }
-static void emitSpanCss(FILE *f, char pfx, const RSpan *sp, int nSp, int nF, double dt, double dur) {
-    for (int i = 0; i < nSp; i++) {
-        double p0 = (sp[i].f0 * dt / dur) * 100.0, p1 = sp[i].f1 == nF - 1 ? 100.0 : ((sp[i].f1 + 1) * dt / dur) * 100.0;
-        if (i == nSp - 1) fprintf(f, "@keyframes %c%d{0%%{opacity:0}%.4f%%{opacity:1}100%%{opacity:1}}.%c%d{animation:%c%d %.2fs step-end infinite}", pfx, i, p0, pfx, i, pfx, i, dur);
-        else if (sp[i].f0 == 0) fprintf(f, "@keyframes %c%d{0%%{opacity:1}%.4f%%{opacity:0}100%%{opacity:0}}.%c%d{opacity:0;animation:%c%d %.2fs step-end infinite}", pfx, i, p1, pfx, i, pfx, i, dur);
-        else fprintf(f, "@keyframes %c%d{0%%{opacity:0}%.4f%%{opacity:1}%.4f%%{opacity:0}100%%{opacity:0}}.%c%d{opacity:0;animation:%c%d %.2fs step-end infinite}", pfx, i, p0, p1, pfx, i, pfx, i, dur);
-    }
-}
-static void writeRadarSvg(FILE *f, const RadarStep *M, int nM, const size_t ac[9], const double axPpo[8], double ppoAll, double ppoSps, const char *best) {
-    RFrame fr[10 * (nM - 1) + 1]; int nF = 0;
-    for (int seg = 0; seg < nM - 1; seg++) {
-        int steps = seg < 8 ? 10 : 6;
-        for (int st = 0; st < steps; st++) fr[nF++] = (RFrame){ seg, smoothD((double)st / (double)steps) };
-    }
-    fr[nF++] = (RFrame){ nM - 2, 1.0 };
-    double dt = 0.08, hold = 3.50, dur = (double)(nF - 1) * dt + hold;
-    double stepPct = (dt / dur) * 100.0, lastPct = ((double)(nF - 1) * dt / dur) * 100.0;
-    double cx = 258.0, cy = 278.0, R = 162.0, lo = -0.25, sp = 1.25, ang[8];
+static void drawRadarFrame(CGContextRef ctx, CGColorSpaceRef cs, const RadarFonts *F, const RadarStep *M, int nM,
+                           const size_t ac[9], const double axPpo[8], double ppoAll, double ppoSps, const char *best,
+                           const RadarFrameState *S) {
+    const double W = 960.0, H = 520.0;
+    const Rgb ink = hexRgb("#0f172a"), body = hexRgb("#1e293b"), muted = hexRgb("#64748b"), faint = hexRgb("#94a3b8");
+    const Rgb grid = hexRgb("#dce3ed"), spoke = hexRgb("#e5ebf3"), cardBg = hexRgb("#f8fafc"), cardBd = hexRgb("#e2e8f0");
+    const Rgb oakC = hexRgb("#5548b4"), oakHi = hexRgb("#6d5ce7"), ppoC = hexRgb("#5ca3cb"), rndC = hexRgb("#ea7b4c"), oraC = hexRgb("#3fa363");
+    const Rgb trackBg = hexRgb("#e9eef5"), white = {1.0, 1.0, 1.0};
+
+    const RadarStep *sa = &M[S->seg], *sb = &M[S->seg + 1];
+    double axes[8], ov = lerpD(sa->overall, sb->overall, S->u);
+    for (int i = 0; i < 8; i++) axes[i] = lerpD(sa->axes[i], sb->axes[i], S->u);
+    double sps = pow(10.0, lerpD(log10(sa->sps), log10(sb->sps), S->u));
+    double tPos = (double)S->seg + S->u;
+    Rgb colA = hexRgb(M[S->eraA].col), colB = hexRgb(M[S->eraB].col);
+    Rgb curCol = { lerpD(colA.r, colB.r, S->eraMix), lerpD(colA.g, colB.g, S->eraMix), lerpD(colA.b, colB.b, S->eraMix) };
+
+    CGContextSaveGState(ctx);
+    CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
+    CGContextFillRect(ctx, CGRectMake(0.0, 0.0, W, H));
+
+    double cx = 256.0, cy = 274.0, R = 152.0, lo = -0.25, sp = 1.25, ang[8];
     for (int i = 0; i < 8; i++) ang[i] = -OAK_PI / 2.0 + 2.0 * OAK_PI * i / 8.0;
-    double gx0 = 584.0, gx1 = 926.0, gy0 = 338.0, gy1 = 466.0;
-    double trkX = 636.0, trkW = 224.0, zeroX = trkX + trkW * (0.25 / 1.25);
 
-    int ghostFirst[nM]; for (int m = 0; m < nM - 1; m++) ghostFirst[m] = -1;
-    RSpan eraSp[nM], rkSp[2 * nM]; int nEra = 0, nRk = 0;
-    for (int fi = 0; fi < nF; fi++) {
-        int seg = fr[fi].seg; double u = fr[fi].u, tPos = (double)seg + u;
-        int mg = seg + (u >= 0.95 ? 1 : 0);
-        for (int m = 0; m <= mg && m < nM - 1; m++) if (fabs(tPos - (double)m) >= 0.05 && ghostFirst[m] < 0) ghostFirst[m] = fi;
-        int mi = u < 0.5 ? seg : seg + 1;
-        if (!nEra || eraSp[nEra - 1].val != mi) eraSp[nEra++] = (RSpan){ mi, fi, fi }; else eraSp[nEra - 1].f1 = fi;
-        double ov = M[seg].overall + (M[seg + 1].overall - M[seg].overall) * u;
-        int rk = ov > ppoAll ? 2 : ov > 0.0 ? 1 : 0;
-        if (!nRk || rkSp[nRk - 1].val != rk) rkSp[nRk++] = (RSpan){ rk, fi, fi }; else rkSp[nRk - 1].f1 = fi;
+    {
+        CGFloat locs[2] = { 0.0, 1.0 };
+        CGFloat cols[8] = { oakC.r, oakC.g, oakC.b, 0.045, oakC.r, oakC.g, oakC.b, 0.0 };
+        CGGradientRef gr = CGGradientCreateWithColorComponents(cs, cols, locs, 2);
+        CGContextDrawRadialGradient(ctx, gr, CGPointMake(cx, cy), 0.0, CGPointMake(cx, cy), R * 1.28, 0);
+        CGGradientRelease(gr);
     }
 
-    fputs("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"960\" height=\"520\" viewBox=\"0 0 960 520\" fill=\"#243044\"><style>", f);
-    fputs("text{font-family:Arial,Helvetica,sans-serif}.m{font-family:Menlo,Monaco,monospace}.s{fill:#637084}", f);
-    fputs(".op{fill:#5548b4;fill-opacity:.14;stroke:#5548b4;stroke-width:2.8;stroke-linejoin:round}", f);
-    fputs(".od{fill:none;stroke:#5548b4;stroke-width:7.2;stroke-linecap:round}.b{fill:#5548b4;fill-opacity:.88}", f);
-    fputs(".t1{font-size:13px;font-weight:600;text-anchor:end}.t2{font-size:15px;font-weight:700}.t3{font-size:11px;text-anchor:end}", f);
-    fputs(".c1{fill-opacity:.22}.c2{stroke:#fff;stroke-width:1.3}", f);
-    fprintf(f, "@keyframes fr{0%%{opacity:1}%.4f%%{opacity:0}100%%{opacity:0}}.f{opacity:0;animation:fr %.2fs step-end infinite}", stepPct, dur);
-    fprintf(f, "@keyframes fl{0%%{opacity:0}%.4f%%{opacity:1}100%%{opacity:1}}.l{animation:fl %.2fs step-end infinite}", lastPct, dur);
-    for (int fi = 1; fi < nF - 1; fi++) fprintf(f, ".d%d{animation-delay:%.2fs}", fi, (double)fi * dt - dur);
-    fputs("@keyframes sp{", f);
-    for (int fi = 0; fi < nF; fi++) {
-        double pct = ((double)fi * dt / dur) * 100.0;
-        double tx = spsXPos((double)fr[fi].seg + fr[fi].u, gx0, gx1, nM - 1) - gx1;
-        fprintf(f, "%.3f%%{transform:translateX(%.1fpx)}", pct, tx);
-    }
-    fprintf(f, "100%%{transform:translateX(0px)}}.sp{animation:sp %.2fs linear infinite}", dur);
-    for (int m = 0; m < nM - 1; m++) {
-        double p = ((double)(ghostFirst[m] < 0 ? nF - 1 : ghostFirst[m]) * dt / dur) * 100.0;
-        fprintf(f, "@keyframes g%d{0%%{opacity:0}%.4f%%{opacity:1}100%%{opacity:1}}.g%d{animation:g%d %.2fs step-end infinite}", m, p, m, m, dur);
-    }
-    emitSpanCss(f, 'e', eraSp, nEra, nF, dt, dur);
-    emitSpanCss(f, 'r', rkSp, nRk, nF, dt, dur);
-    if (nEra > 1) fputs(".e0{opacity:0}", f);
-    if (nRk > 1) fputs(".r0{opacity:0}", f);
-    fputs("@media(prefers-reduced-motion:reduce){*{animation:none!important}}", f);
-    fputs("</style><defs><clipPath id=\"sc\"><rect x=\"566\" y=\"325\" width=\"360\" height=\"150\" class=\"sp\"/></clipPath></defs>", f);
+    drawRadarText(ctx, cs, F->title, 32.0, 38.0, 0, ink, 1.0, "OaK Evolution");
+    drawRadarText(ctx, cs, F->sub, 32.0, 56.5, 0, muted, 1.0, "%zu environments \xc2\xb7 32 seeds \xc2\xb7 1M steps \xc2\xb7 Random = 0, Oracle = 1 \xc2\xb7 best %.7s", ac[8], best);
 
-    fputs("<rect width=\"960\" height=\"520\" fill=\"#ffffff\"/>", f);
-    fputs("<text x=\"34\" y=\"38\" font-size=\"22\" font-weight=\"700\">OaK Evolution</text>", f);
-    fprintf(f, "<text x=\"34\" y=\"57\" font-size=\"12\" class=\"s\">245 environments \xc2\xb7 32 seeds \xc2\xb7 1M steps \xc2\xb7 final 100k aligned to windows \xc2\xb7 Random = 0, Oracle = 1 \xc2\xb7 best %.9s</text>", best);
-    for (int i = 1; i <= 3; i++) fprintf(f, "<circle cx=\"%.0f\" cy=\"%.0f\" r=\"%.1f\" fill=\"none\" stroke=\"#d4dbe4\" stroke-dasharray=\"2 4\"/>", cx, cy, R * (0.25 * i - lo) / sp);
-    fprintf(f, "<circle cx=\"%.0f\" cy=\"%.0f\" r=\"%.1f\" fill=\"none\" stroke=\"#e88152\" stroke-width=\"1.8\" stroke-dasharray=\"3 4\"/>", cx, cy, R * (-lo) / sp);
-    fprintf(f, "<circle cx=\"%.0f\" cy=\"%.0f\" r=\"%.1f\" fill=\"none\" stroke=\"#52a96a\" stroke-width=\"1.8\" stroke-dasharray=\"7 5\"/>", cx, cy, R * (1.0 - lo) / sp);
-    fputs("<path d=\"", f);
-    for (int i = 0; i < 8; i++) fprintf(f, "M%.0f,%.0fL%.1f,%.1f", cx, cy, cx + R * cos(ang[i]), cy + R * sin(ang[i]));
-    fputs("\" stroke=\"#dde3ec\"/>", f);
-    fprintf(f, "<text x=\"%.1f\" y=\"%.0f\" font-size=\"10\" fill=\"#e88152\" font-weight=\"600\">0</text>", cx + R * (-lo) / sp + 4.0, cy - 4.0);
-    fprintf(f, "<text x=\"%.1f\" y=\"%.0f\" font-size=\"10\" fill=\"#647084\" text-anchor=\"middle\">0.5</text>", cx + R * (0.5 - lo) / sp, cy + 12.0);
-    fprintf(f, "<text x=\"%.1f\" y=\"%.0f\" font-size=\"10\" fill=\"#52a96a\" font-weight=\"600\">1</text>", cx + R * (1.0 - lo) / sp + 4.0, cy - 4.0);
+    for (int i = 1; i <= 3; i++) {
+        double rr = R * (0.25 * i - lo) / sp;
+        CGContextSaveGState(ctx);
+        CGFloat dash[2] = { 2.0, 4.0 };
+        CGContextSetLineDash(ctx, 0.0, dash, 2);
+        CGContextSetLineWidth(ctx, 1.0);
+        setRgb(ctx, grid, 1.0, true);
+        CGContextAddArc(ctx, cx, cy, rr, 0.0, 2.0 * OAK_PI, 0);
+        CGContextStrokePath(ctx);
+        CGContextRestoreGState(ctx);
+    }
+
+    CGContextSaveGState(ctx);
+    CGContextSetLineWidth(ctx, 1.0);
+    setRgb(ctx, spoke, 1.0, true);
+    for (int i = 0; i < 8; i++) {
+        CGContextMoveToPoint(ctx, cx, cy);
+        CGContextAddLineToPoint(ctx, cx + R * cos(ang[i]), cy + R * sin(ang[i]));
+    }
+    CGContextStrokePath(ctx);
+    CGContextRestoreGState(ctx);
+
+    {
+        CGContextSaveGState(ctx);
+        CGFloat d0[2] = { 3.5, 4.0 };
+        CGContextSetLineDash(ctx, 0.0, d0, 2);
+        CGContextSetLineWidth(ctx, 1.7);
+        setRgb(ctx, rndC, 0.9, true);
+        CGContextAddArc(ctx, cx, cy, R * (-lo) / sp, 0.0, 2.0 * OAK_PI, 0);
+        CGContextStrokePath(ctx);
+        CGFloat d1[2] = { 7.0, 5.0 };
+        CGContextSetLineDash(ctx, 0.0, d1, 2);
+        CGContextSetLineWidth(ctx, 1.8);
+        setRgb(ctx, oraC, 0.9, true);
+        CGContextAddArc(ctx, cx, cy, R * (1.0 - lo) / sp, 0.0, 2.0 * OAK_PI, 0);
+        CGContextStrokePath(ctx);
+        CGContextRestoreGState(ctx);
+    }
 
     for (int m = 0; m < nM - 1; m++) {
-        fprintf(f, "<polygon class=\"g%d\" points=\"", m);
-        svgPolyPts(f, M[m].axes, cx, cy, R, lo, sp, ang);
-        fprintf(f, "\" fill=\"none\" stroke=\"%s\" stroke-opacity=\".24\" stroke-width=\"1.25\" stroke-linejoin=\"round\"/>", M[m].col);
+        double ga = S->ghostA[m];
+        if (ga <= 0.002) continue;
+        Rgb mc = hexRgb(M[m].col);
+        CGContextSaveGState(ctx);
+        CGContextSetLineWidth(ctx, 1.2);
+        CGContextSetLineJoin(ctx, kCGLineJoinRound);
+        setRgb(ctx, mc, 0.24 * ga, true);
+        addRadarPoly(ctx, M[m].axes, cx, cy, R, lo, sp, ang);
+        CGContextStrokePath(ctx);
+        CGContextRestoreGState(ctx);
     }
-    fputs("<polygon points=\"", f);
-    svgPolyPts(f, axPpo, cx, cy, R, lo, sp, ang);
-    fputs("\" fill=\"#68a8cc\" fill-opacity=\".06\" stroke=\"#68a8cc\" stroke-width=\"2.2\" stroke-linejoin=\"round\"/>", f);
+
+    CGContextSaveGState(ctx);
+    CGContextSetLineJoin(ctx, kCGLineJoinRound);
+    addRadarPoly(ctx, axPpo, cx, cy, R, lo, sp, ang);
+    setRgb(ctx, ppoC, 0.07, false);
+    CGContextFillPath(ctx);
+    addRadarPoly(ctx, axPpo, cx, cy, R, lo, sp, ang);
+    setRgb(ctx, ppoC, 0.92, true);
+    CGContextSetLineWidth(ctx, 2.0);
+    CGContextStrokePath(ctx);
+    setRgb(ctx, ppoC, 1.0, false);
     for (int i = 0; i < 8; i++) {
         double rd = R * clampD((axPpo[i] - lo) / sp, 0.0, 1.06);
-        fprintf(f, "<rect x=\"%.1f\" y=\"%.1f\" width=\"5\" height=\"5\" fill=\"#68a8cc\"/>", cx + rd * cos(ang[i]) - 2.5, cy + rd * sin(ang[i]) - 2.5);
+        double px = cx + rd * cos(ang[i]), py = cy + rd * sin(ang[i]);
+        CGContextFillRect(ctx, CGRectMake(px - 2.4, py - 2.4, 4.8, 4.8));
     }
+    CGContextRestoreGState(ctx);
+
+    CGContextSaveGState(ctx);
+    addRadarPoly(ctx, axes, cx, cy, R, lo, sp, ang);
+    CGContextClip(ctx);
+    {
+        CGFloat locs[2] = { 0.0, 1.0 };
+        CGFloat cols[8] = { oakHi.r, oakHi.g, oakHi.b, 0.06, oakC.r, oakC.g, oakC.b, 0.22 };
+        CGGradientRef gr = CGGradientCreateWithColorComponents(cs, cols, locs, 2);
+        CGContextDrawRadialGradient(ctx, gr, CGPointMake(cx, cy), 0.0, CGPointMake(cx, cy), R * 1.05, kCGGradientDrawsAfterEndLocation);
+        CGGradientRelease(gr);
+    }
+    CGContextRestoreGState(ctx);
+
+    CGContextSaveGState(ctx);
+    CGFloat glowC[4] = { oakC.r, oakC.g, oakC.b, 0.30 };
+    CGColorRef glow = CGColorCreate(cs, glowC);
+    CGContextSetShadowWithColor(ctx, CGSizeMake(0.0, 0.0), 6.0, glow);
+    CGContextSetLineWidth(ctx, 2.8);
+    CGContextSetLineJoin(ctx, kCGLineJoinRound);
+    setRgb(ctx, oakC, 1.0, true);
+    addRadarPoly(ctx, axes, cx, cy, R, lo, sp, ang);
+    CGContextStrokePath(ctx);
+    CGColorRelease(glow);
+    CGContextRestoreGState(ctx);
+
     for (int i = 0; i < 8; i++) {
-        double c = cos(ang[i]), s = sin(ang[i]), dist = R + (fabs(c) < 0.2 ? 22.0 : 21.0);
-        double x = cx + dist * c, y = cy + dist * s + (s < -0.5 ? -8.0 : s > 0.5 ? 6.0 : -2.0);
-        const char *an = c > 0.35 ? "start" : c < -0.35 ? "end" : "middle";
-        fprintf(f, "<text x=\"%.1f\" y=\"%.1f\" font-size=\"13\" text-anchor=\"%s\" font-weight=\"500\">%s</text>", x, y, an, CT[i]);
-        fprintf(f, "<text x=\"%.1f\" y=\"%.1f\" font-size=\"10\" fill=\"#687489\" text-anchor=\"%s\">n = %zu</text>", x, y + 14.0, an, ac[i]);
-    }
-    fputs("<circle cx=\"116\" cy=\"498\" r=\"4\" fill=\"#5548b4\"/><text x=\"125\" y=\"502\" font-size=\"11\" font-weight=\"600\">OaK</text>", f);
-    fputs("<rect x=\"176\" y=\"494\" width=\"7\" height=\"7\" fill=\"#68a8cc\"/><text x=\"188\" y=\"502\" font-size=\"11\" class=\"s\">PPO</text>", f);
-    fputs("<line x1=\"236\" y1=\"498\" x2=\"254\" y2=\"498\" stroke=\"#e88152\" stroke-width=\"2\" stroke-dasharray=\"3 3\"/><text x=\"259\" y=\"502\" font-size=\"11\" class=\"s\">Random (0)</text>", f);
-    fputs("<line x1=\"344\" y1=\"498\" x2=\"362\" y2=\"498\" stroke=\"#52a96a\" stroke-width=\"2\" stroke-dasharray=\"5 3\"/><text x=\"367\" y=\"502\" font-size=\"11\" class=\"s\">Oracle (1)</text>", f);
-
-    fputs("<line x1=\"545\" y1=\"123\" x2=\"928\" y2=\"123\" stroke=\"#e2e8f0\"/><text x=\"545\" y=\"142\" font-size=\"10\" fill=\"#647084\" font-weight=\"700\">OVERALL RANKING \xc2\xb7 245 ENVS</text>", f);
-    for (int j = 0; j < 4; j++) fprintf(f, "<rect x=\"%.0f\" y=\"%.0f\" width=\"%.0f\" height=\"10\" rx=\"2\" fill=\"#f1f5f9\" stroke=\"#e2e8f0\"/>", trkX, 157.0 + j * 34.0, trkW);
-    fprintf(f, "<text x=\"545\" y=\"166\" font-size=\"13\" fill=\"#52a96a\" font-weight=\"600\">1. Oracle</text><rect x=\"%.1f\" y=\"157\" width=\"%.1f\" height=\"10\" rx=\"1.5\" fill=\"#52a96a\" fill-opacity=\".88\"/><text x=\"928\" y=\"166\" class=\"m t1\">1.000</text>", zeroX, trkX + trkW - zeroX);
-    for (int i = 0; i < nEra; i++) {
-        const RadarStep *ms = &M[eraSp[i].val];
-        fprintf(f, "<g class=\"e%d\"><circle cx=\"551\" cy=\"82\" r=\"5\" fill=\"%s\"/><text x=\"564\" y=\"88\" font-size=\"18\" font-weight=\"700\">%s</text><text x=\"545\" y=\"108\" font-size=\"12\" class=\"s\">%s</text></g>", i, ms->col, ms->era, ms->date);
-    }
-    double ppoW = trkX + trkW * clampD((ppoAll + 0.25) / 1.25, 0.0, 1.0) - zeroX;
-    for (int i = 0; i < nRk; i++) {
-        int rk = rkSp[i].val;
-        int yPpo = rk < 2 ? 200 : 234, rPpo = rk < 2 ? 2 : 3;
-        int yRnd = rk == 0 ? 234 : 268, rRnd = rk == 0 ? 3 : 4;
-        int yOak = rk == 0 ? 268 : rk == 1 ? 234 : 200, rOak = rk == 0 ? 4 : rk == 1 ? 3 : 2;
-        fprintf(f, "<g class=\"r%d\"><text x=\"545\" y=\"%d\" font-size=\"13\" fill=\"#68a8cc\" font-weight=\"600\">%d. PPO</text><rect x=\"%.1f\" y=\"%d\" width=\"%.1f\" height=\"10\" rx=\"1.5\" fill=\"#68a8cc\" fill-opacity=\".88\"/><text x=\"928\" y=\"%d\" class=\"m t1\">%.3f</text>", i, yPpo, rPpo, zeroX, yPpo - 9, ppoW, yPpo, ppoAll);
-        fprintf(f, "<text x=\"545\" y=\"%d\" font-size=\"13\" fill=\"#e88152\" font-weight=\"600\">%d. Random</text><rect x=\"%.1f\" y=\"%d\" width=\"2\" height=\"10\" rx=\"1.5\" fill=\"#e88152\" fill-opacity=\".88\"/><text x=\"928\" y=\"%d\" class=\"m t1\">0.000</text><text x=\"545\" y=\"%d\" font-size=\"13\" fill=\"#5548b4\" font-weight=\"600\">%d. OaK</text></g>", yRnd, rRnd, zeroX - 1.0, yRnd - 9, yRnd, yOak, rOak);
+        double rd = R * clampD((axes[i] - lo) / sp, 0.0, 1.06);
+        double px = cx + rd * cos(ang[i]), py = cy + rd * sin(ang[i]);
+        setRgb(ctx, oakC, 0.20, false);
+        CGContextAddArc(ctx, px, py, 6.4, 0.0, 2.0 * OAK_PI, 0);
+        CGContextFillPath(ctx);
+        setRgb(ctx, oakC, 1.0, false);
+        CGContextAddArc(ctx, px, py, 4.0, 0.0, 2.0 * OAK_PI, 0);
+        CGContextFillPath(ctx);
+        setRgb(ctx, white, 1.0, true);
+        CGContextSetLineWidth(ctx, 1.4);
+        CGContextAddArc(ctx, px, py, 4.0, 0.0, 2.0 * OAK_PI, 0);
+        CGContextStrokePath(ctx);
     }
 
-    fputs("<line x1=\"545\" y1=\"291\" x2=\"928\" y2=\"291\" stroke=\"#e2e8f0\"/>", f);
-    static const double TLOG[5] = { 1e3, 1e4, 1e5, 1e6, 1e7 };
-    static const char *const TLBL[5] = { "1K", "10K", "100K", "1M", "10M" };
-    for (int i = 0; i < 5; i++) {
-        double y = spsYPos(TLOG[i], gy0, gy1);
-        fprintf(f, "<line x1=\"%.0f\" y1=\"%.1f\" x2=\"%.0f\" y2=\"%.1f\" stroke=\"#e2e8f0\" stroke-dasharray=\"2 3\"/><text x=\"%.0f\" y=\"%.1f\" font-size=\"10\" fill=\"#647084\" text-anchor=\"end\">%s</text>", gx0, y, gx1, y, gx0 - 6.0, y + 3.5, TLBL[i]);
+    {
+        double la = -18.0 * OAK_PI / 180.0, lc = cos(la), ls = sin(la);
+        double rr[3] = { R * (-lo) / sp + 6.5, R * (0.5 - lo) / sp, R * (1.0 - lo) / sp + 6.5 };
+        const char *lb[3] = { "0", "0.5", "1" };
+        Rgb lc3[3] = { rndC, muted, oraC };
+        CTFontRef lf[3] = { F->micro, F->small, F->micro };
+        for (int i = 0; i < 3; i++) {
+            double tx = cx + rr[i] * lc, ty = cy + rr[i] * ls + 3.0;
+            double pw = i == 1 ? 22.0 : 12.0;
+            addRoundRect(ctx, tx - (i == 1 ? pw * 0.5 : 3.0), ty - 9.5, pw, 12.5, 4.0);
+            setRgb(ctx, white, 0.88, false);
+            CGContextFillPath(ctx);
+            drawRadarText(ctx, cs, lf[i], tx, ty, i == 1 ? 1 : 0, lc3[i], 1.0, "%s", lb[i]);
+        }
     }
-    fprintf(f, "<line x1=\"%.0f\" y1=\"%.0f\" x2=\"%.0f\" y2=\"%.0f\" stroke=\"#cbd5e1\"/>", gx0, gy1, gx1, gy1);
-    double yPpo = spsYPos(ppoSps, gy0, gy1);
-    fprintf(f, "<line x1=\"%.0f\" y1=\"%.1f\" x2=\"%.0f\" y2=\"%.1f\" stroke=\"#68a8cc\" stroke-width=\"1.4\" stroke-dasharray=\"4 3\"/><text x=\"%.0f\" y=\"%.1f\" font-size=\"10\" fill=\"#68a8cc\" font-weight=\"600\">PPO %.1fM</text>", gx0, yPpo, gx1, yPpo, gx0 + 5.0, yPpo - 5.0, ppoSps / 1e6);
-    fputs("<polyline points=\"", f);
-    for (int i = 0; i < nM; i++) fprintf(f, "%s%.1f,%.1f", i ? " " : "", spsXPos((double)i, gx0, gx1, nM - 1), spsYPos(M[i].sps, gy0, gy1));
-    fputs("\" fill=\"none\" stroke=\"#cbd5e1\" stroke-width=\"1.4\" stroke-linejoin=\"round\"/><g clip-path=\"url(#sc)\">", f);
-    for (int i = 0; i < nM - 1; i++) {
-        double x0 = spsXPos((double)i, gx0, gx1, nM - 1), y0 = spsYPos(M[i].sps, gy0, gy1);
-        double x1 = spsXPos((double)(i + 1), gx0, gx1, nM - 1), y1 = spsYPos(M[i + 1].sps, gy0, gy1);
-        fprintf(f, "<polygon points=\"%.1f,%.0f %.1f,%.1f %.1f,%.1f %.1f,%.0f\" fill=\"%s\" fill-opacity=\".1\"/>", x0, gy1, x0, y0, x1, y1, x1, gy1, M[i + 1].col);
-    }
-    for (int i = 0; i < nM - 1; i++) {
-        double x0 = spsXPos((double)i, gx0, gx1, nM - 1), y0 = spsYPos(M[i].sps, gy0, gy1);
-        double x1 = spsXPos((double)(i + 1), gx0, gx1, nM - 1), y1 = spsYPos(M[i + 1].sps, gy0, gy1);
-        fprintf(f, "<line x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\" stroke=\"%s\" stroke-width=\"2.6\" stroke-linecap=\"round\"/>", x0, y0, x1, y1, M[i + 1].col);
-    }
-    for (int i = 0; i < nM - 1; i++) fprintf(f, "<circle cx=\"%.1f\" cy=\"%.1f\" r=\"2.6\" fill=\"%s\"/>", spsXPos((double)i, gx0, gx1, nM - 1), spsYPos(M[i].sps, gy0, gy1), M[i].col);
-    fputs("</g>", f);
-    const int XT[] = { 0, 4, 6, 9, nM - 1 };
-    static const char *const XL[] = { "Apr", "Jul", "Sep", "Nov", "Dec" };
-    static const char *const XA[] = { "start", "middle", "middle", "middle", "end" };
-    for (size_t i = 0; i < sizeof XT / sizeof XT[0]; i++) fprintf(f, "<text x=\"%.1f\" y=\"482\" font-size=\"11\" fill=\"#647084\" text-anchor=\"%s\">%s</text>", spsXPos((double)XT[i], gx0, gx1, nM - 1), XA[i], XL[i]);
 
-    for (int fi = 0; fi < nF; fi++) {
-        int seg = fr[fi].seg; double u = fr[fi].u;
-        const RadarStep *a = &M[seg], *b = &M[seg + 1], *meta = u < 0.5 ? a : b;
-        double axes[8], ov = a->overall + (b->overall - a->overall) * u;
-        for (int i = 0; i < 8; i++) axes[i] = a->axes[i] + (b->axes[i] - a->axes[i]) * u;
-        double sps = pow(10.0, log10(a->sps) + (log10(b->sps) - log10(a->sps)) * u);
-        int yOak = ov > ppoAll ? 200 : ov > 0.0 ? 234 : 268;
+    for (int i = 0; i < 8; i++) {
+        double c = cos(ang[i]), s = sin(ang[i]), dist = R + (fabs(c) < 0.2 ? 23.0 : 21.0);
+        double lx = cx + dist * c, ly = cy + dist * s + (s < -0.5 ? -8.0 : s > 0.5 ? 6.0 : -2.0);
+        int al = c > 0.35 ? 0 : c < -0.35 ? 2 : 1;
+        drawRadarText(ctx, cs, F->axis, lx, ly, al, body, 1.0, "%s", CT[i]);
+        drawRadarText(ctx, cs, F->small, lx, ly + 13.5, al, muted, 0.88, "n = %zu", ac[i]);
+    }
+
+    {
+        double ly = 500.0;
+        setRgb(ctx, oakC, 1.0, false); CGContextAddArc(ctx, 104.0, ly - 3.5, 4.0, 0.0, 2.0 * OAK_PI, 0); CGContextFillPath(ctx);
+        drawRadarText(ctx, cs, F->small, 113.0, ly, 0, ink, 1.0, "OaK");
+        setRgb(ctx, ppoC, 1.0, false); CGContextFillRect(ctx, CGRectMake(164.0, ly - 7.0, 7.0, 7.0));
+        drawRadarText(ctx, cs, F->small, 176.0, ly, 0, muted, 1.0, "PPO");
+        CGContextSaveGState(ctx);
+        CGFloat d0[2] = { 3.0, 3.0 }; CGContextSetLineDash(ctx, 0.0, d0, 2); CGContextSetLineWidth(ctx, 2.0);
+        setRgb(ctx, rndC, 1.0, true); CGContextMoveToPoint(ctx, 224.0, ly - 3.5); CGContextAddLineToPoint(ctx, 242.0, ly - 3.5); CGContextStrokePath(ctx);
+        drawRadarText(ctx, cs, F->small, 248.0, ly, 0, muted, 1.0, "Random (0)");
+        CGFloat d1[2] = { 5.0, 3.0 }; CGContextSetLineDash(ctx, 0.0, d1, 2);
+        setRgb(ctx, oraC, 1.0, true); CGContextMoveToPoint(ctx, 330.0, ly - 3.5); CGContextAddLineToPoint(ctx, 348.0, ly - 3.5); CGContextStrokePath(ctx);
+        drawRadarText(ctx, cs, F->small, 354.0, ly, 0, muted, 1.0, "Oracle (1)");
+        CGContextRestoreGState(ctx);
+    }
+
+    double cardX = 516.0, cardY = 24.0, cardW = 416.0, cardH = 472.0;
+    CGContextSaveGState(ctx);
+    CGFloat shC[4] = { 0.06, 0.09, 0.16, 0.05 };
+    CGColorRef sh = CGColorCreate(cs, shC);
+    CGContextSetShadowWithColor(ctx, CGSizeMake(0.0, -3.0), 12.0, sh);
+    addRoundRect(ctx, cardX, cardY, cardW, cardH, 14.0);
+    setRgb(ctx, cardBg, 1.0, false);
+    CGContextFillPath(ctx);
+    CGColorRelease(sh);
+    CGContextRestoreGState(ctx);
+    addRoundRect(ctx, cardX, cardY, cardW, cardH, 14.0);
+    setRgb(ctx, cardBd, 1.0, true);
+    CGContextSetLineWidth(ctx, 1.0);
+    CGContextStrokePath(ctx);
+
+    double px0 = cardX + 22.0, px1 = cardX + cardW - 22.0;
+
+    {
+        double dy = 56.0;
+        setRgb(ctx, curCol, 0.18, false); CGContextAddArc(ctx, px0 + 6.0, dy - 5.5, 9.5, 0.0, 2.0 * OAK_PI, 0); CGContextFillPath(ctx);
+        setRgb(ctx, curCol, 1.0, false); CGContextAddArc(ctx, px0 + 6.0, dy - 5.5, 5.0, 0.0, 2.0 * OAK_PI, 0); CGContextFillPath(ctx);
+        double a0 = S->eraA == S->eraB ? 1.0 : 1.0 - S->eraMix;
+        double a1 = S->eraA == S->eraB ? 0.0 : S->eraMix;
+        if (a0 > 0.002) {
+            bool isBest = !strcmp(M[S->eraA].date, "Current best");
+            drawRadarText(ctx, cs, F->era, px0 + 20.0, dy, 0, ink, a0, "%s", M[S->eraA].era);
+            if (isBest) {
+                addRoundRect(ctx, px1 - 84.0, dy - 14.5, 84.0, 20.0, 10.0);
+                setRgb(ctx, curCol, 0.12 * a0, false); CGContextFillPath(ctx);
+                drawRadarText(ctx, cs, F->pill, px1 - 42.0, dy - 1.0, 1, curCol, a0, "Current best");
+                drawRadarText(ctx, cs, F->sub, px0 + 20.0, dy + 19.0, 0, muted, a0, "best %.7s", best);
+            } else {
+                drawRadarText(ctx, cs, F->sub, px0 + 20.0, dy + 19.0, 0, muted, a0, "%s", M[S->eraA].date);
+            }
+        }
+        if (a1 > 0.002) {
+            bool isBest = !strcmp(M[S->eraB].date, "Current best");
+            drawRadarText(ctx, cs, F->era, px0 + 20.0, dy, 0, ink, a1, "%s", M[S->eraB].era);
+            if (isBest) {
+                addRoundRect(ctx, px1 - 84.0, dy - 14.5, 84.0, 20.0, 10.0);
+                setRgb(ctx, curCol, 0.12 * a1, false); CGContextFillPath(ctx);
+                drawRadarText(ctx, cs, F->pill, px1 - 42.0, dy - 1.0, 1, curCol, a1, "Current best");
+                drawRadarText(ctx, cs, F->sub, px0 + 20.0, dy + 19.0, 0, muted, a1, "best %.7s", best);
+            } else {
+                drawRadarText(ctx, cs, F->sub, px0 + 20.0, dy + 19.0, 0, muted, a1, "%s", M[S->eraB].date);
+            }
+        }
+    }
+
+    setRgb(ctx, cardBd, 1.0, true); CGContextSetLineWidth(ctx, 1.0);
+    CGContextMoveToPoint(ctx, px0, 92.0); CGContextAddLineToPoint(ctx, px1, 92.0); CGContextStrokePath(ctx);
+    drawRadarText(ctx, cs, F->micro, px0, 112.0, 0, muted, 1.0, "OVERALL RANKING \xc2\xb7 %zu ENVS", ac[8]);
+
+    double trkX = px0 + 92.0, trkW = 224.0, zeroX = trkX + trkW * (0.25 / 1.25);
+    double rowY0 = 136.0, rowGap = 33.0;
+    for (int j = 0; j < 4; j++) {
+        addRoundRect(ctx, trkX, rowY0 + j * rowGap - 9.5, trkW, 11.0, 5.5);
+        setRgb(ctx, trackBg, 1.0, false); CGContextFillPath(ctx);
+    }
+
+    int rk = ov > ppoAll ? 2 : ov > 0.0 ? 1 : 0;
+    int rPpo = rk < 2 ? 2 : 3, rRnd = rk == 0 ? 3 : 4, rOak = rk == 0 ? 4 : rk == 1 ? 3 : 2;
+
+    drawRadarText(ctx, cs, F->row, px0, rowY0, 0, oraC, 1.0, "1. Oracle");
+    addRoundRect(ctx, zeroX, rowY0 - 9.5, trkX + trkW - zeroX, 11.0, 5.5);
+    setRgb(ctx, oraC, 0.90, false); CGContextFillPath(ctx);
+    drawRadarText(ctx, cs, F->monoRow, px1, rowY0, 2, body, 1.0, "1.000");
+
+    {
+        double ppoW = trkX + trkW * clampD((ppoAll + 0.25) / 1.25, 0.0, 1.0) - zeroX;
+        drawRadarText(ctx, cs, F->row, px0, S->yPpo, 0, ppoC, 1.0, "%d. PPO", rPpo);
+        addRoundRect(ctx, zeroX, S->yPpo - 9.5, ppoW, 11.0, 5.5);
+        setRgb(ctx, ppoC, 0.90, false); CGContextFillPath(ctx);
+        drawRadarText(ctx, cs, F->monoRow, px1, S->yPpo, 2, body, 1.0, "%.3f", ppoAll);
+    }
+    {
+        drawRadarText(ctx, cs, F->row, px0, S->yRnd, 0, rndC, 1.0, "%d. Random", rRnd);
+        addRoundRect(ctx, zeroX - 1.5, S->yRnd - 9.5, 3.0, 11.0, 1.5);
+        setRgb(ctx, rndC, 0.92, false); CGContextFillPath(ctx);
+        drawRadarText(ctx, cs, F->monoRow, px1, S->yRnd, 2, body, 1.0, "0.000");
+    }
+    {
         double vx = trkX + trkW * clampD((ov + 0.25) / 1.25, 0.0, 1.0);
-        double bx = vx < zeroX ? vx : zeroX, bw = fabs(vx - zeroX); if (bw < 2.0) { bx = zeroX - 1.0; bw = 2.0; }
-        double curX = spsXPos((double)seg + u, gx0, gx1, nM - 1), curY = spsYPos(sps, gy0, gy1);
-        char clk[48]; fmtClock(7840000000.0 / sps, clk, sizeof clk);
-        if (fi == nF - 1) fputs("<g class=\"l\">", f);
-        else if (fi == 0) fputs("<g class=\"f\">", f);
-        else fprintf(f, "<g class=\"f d%d\">", fi);
-        fputs("<polygon class=\"op\" points=\"", f); svgPolyPts(f, axes, cx, cy, R, lo, sp, ang); fputs("\"/>", f);
-        fputs("<path class=\"od\" d=\"", f); svgDotsPath(f, axes, cx, cy, R, lo, sp, ang); fputs("\"/>", f);
-        fprintf(f, "<rect class=\"b\" x=\"%.1f\" y=\"%d\" width=\"%.1f\" height=\"10\" rx=\"1.5\"/>", bx, yOak - 9, bw);
-        fprintf(f, "<text x=\"928\" y=\"%d\" class=\"m t1\">%.3f</text>", yOak, ov);
-        fprintf(f, "<text x=\"545\" y=\"315\" class=\"m t2\">%s steps/s</text>", fmtCommas(sps));
-        fprintf(f, "<text x=\"928\" y=\"315\" class=\"m s t3\">%s</text>", clk);
-        fprintf(f, "<circle class=\"c1\" cx=\"%.1f\" cy=\"%.1f\" r=\"5.5\" fill=\"%s\"/><circle class=\"c2\" cx=\"%.1f\" cy=\"%.1f\" r=\"3.4\" fill=\"%s\"/></g>", curX, curY, meta->col, curX, curY, meta->col);
+        double bx = vx < zeroX ? vx : zeroX, bw = fabs(vx - zeroX);
+        if (bw < 3.0) { bx = zeroX - 1.5; bw = 3.0; }
+        drawRadarText(ctx, cs, F->row, px0, S->yOak, 0, oakC, 1.0, "%d. OaK", rOak);
+        CGContextSaveGState(ctx);
+        addRoundRect(ctx, bx, S->yOak - 9.5, bw, 11.0, 5.5);
+        CGContextClip(ctx);
+        CGFloat locs[2] = { 0.0, 1.0 };
+        CGFloat cols[8] = { oakC.r, oakC.g, oakC.b, 0.95, oakHi.r, oakHi.g, oakHi.b, 0.95 };
+        CGGradientRef gr = CGGradientCreateWithColorComponents(cs, cols, locs, 2);
+        CGContextDrawLinearGradient(ctx, gr, CGPointMake(bx, 0.0), CGPointMake(bx + bw, 0.0), 0);
+        CGGradientRelease(gr);
+        CGContextRestoreGState(ctx);
+        drawRadarText(ctx, cs, F->monoRow, px1, S->yOak, 2, ink, 1.0, "%.3f", ov);
     }
-    for (int j = 0; j < 4; j++) fprintf(f, "<line x1=\"%.1f\" y1=\"%.0f\" x2=\"%.1f\" y2=\"%.0f\" stroke=\"#e88152\" stroke-width=\"1.2\"/>", zeroX, 156.0 + j * 34.0, zeroX, 168.0 + j * 34.0);
-    fputs("</svg>\n", f);
+
+    setRgb(ctx, rndC, 0.85, true); CGContextSetLineWidth(ctx, 1.3);
+    for (int j = 0; j < 4; j++) {
+        double ty = rowY0 + j * rowGap - 10.5;
+        CGContextMoveToPoint(ctx, zeroX, ty); CGContextAddLineToPoint(ctx, zeroX, ty + 13.0);
+    }
+    CGContextStrokePath(ctx);
+
+    setRgb(ctx, cardBd, 1.0, true); CGContextSetLineWidth(ctx, 1.0);
+    CGContextMoveToPoint(ctx, px0, 258.0); CGContextAddLineToPoint(ctx, px1, 258.0); CGContextStrokePath(ctx);
+
+    {
+        char clk[48]; fmtClock(7840000000.0 / sps, clk, sizeof clk);
+        double nw = drawRadarText(ctx, cs, F->monoHero, px0, 289.0, 0, ink, 1.0, "%s", fmtCommas(sps));
+        drawRadarText(ctx, cs, F->sub, px0 + nw + 6.0, 289.0, 0, muted, 1.0, "steps/s");
+        drawRadarText(ctx, cs, F->monoSmall, px1, 289.0, 2, muted, 1.0, "%s", clk);
+    }
+
+    double gx0 = px0 + 38.0, gx1 = px1 - 2.0, gy0 = 314.0, gy1 = 456.0;
+    double maxSps = ppoSps;
+    for (int i = 0; i < nM; i++) if (M[i].sps > maxSps) maxSps = M[i].sps;
+    double loLog = 2.5, hiLog = fmax(7.6, ceil((log10(maxSps) + 0.28) * 4.0) / 4.0);
+
+    static const double TLOG[6] = { 1e3, 1e4, 1e5, 1e6, 1e7, 1e8 };
+    static const char *const TLBL[6] = { "1K", "10K", "100K", "1M", "10M", "100M" };
+    for (int i = 0; i < 6; i++) {
+        if (log10(TLOG[i]) > hiLog + 0.02) break;
+        double y = spsYPos(TLOG[i], gy0, gy1, loLog, hiLog);
+        CGContextSaveGState(ctx);
+        CGFloat dash[2] = { 2.0, 3.0 }; CGContextSetLineDash(ctx, 0.0, dash, 2);
+        CGContextSetLineWidth(ctx, 1.0); setRgb(ctx, cardBd, 1.0, true);
+        CGContextMoveToPoint(ctx, gx0, y); CGContextAddLineToPoint(ctx, gx1, y); CGContextStrokePath(ctx);
+        CGContextRestoreGState(ctx);
+        drawRadarText(ctx, cs, F->small, gx0 - 7.0, y + 3.5, 2, faint, 1.0, "%s", TLBL[i]);
+    }
+
+    setRgb(ctx, hexRgb("#cbd5e1"), 1.0, true); CGContextSetLineWidth(ctx, 1.0);
+    CGContextMoveToPoint(ctx, gx0, gy1); CGContextAddLineToPoint(ctx, gx1, gy1); CGContextStrokePath(ctx);
+
+    {
+        double yp = spsYPos(ppoSps, gy0, gy1, loLog, hiLog);
+        CGContextSaveGState(ctx);
+        CGFloat dash[2] = { 4.0, 3.5 }; CGContextSetLineDash(ctx, 0.0, dash, 2);
+        CGContextSetLineWidth(ctx, 1.3); setRgb(ctx, ppoC, 0.9, true);
+        CGContextMoveToPoint(ctx, gx0, yp); CGContextAddLineToPoint(ctx, gx1, yp); CGContextStrokePath(ctx);
+        CGContextRestoreGState(ctx);
+        drawRadarText(ctx, cs, F->pill, gx0 + 4.0, yp - 5.5, 0, ppoC, 1.0, "PPO %.1fM", ppoSps / 1e6);
+    }
+
+    CGContextSaveGState(ctx);
+    CGContextSetLineWidth(ctx, 1.4); CGContextSetLineJoin(ctx, kCGLineJoinRound);
+    setRgb(ctx, hexRgb("#d5dde8"), 1.0, true);
+    for (int i = 0; i < nM; i++) {
+        double x = spsXPos((double)i, gx0, gx1, nM - 1), y = spsYPos(M[i].sps, gy0, gy1, loLog, hiLog);
+        if (i == 0) CGContextMoveToPoint(ctx, x, y); else CGContextAddLineToPoint(ctx, x, y);
+    }
+    CGContextStrokePath(ctx);
+    CGContextRestoreGState(ctx);
+
+    double curX = spsXPos(tPos, gx0, gx1, nM - 1), curY = spsYPos(sps, gy0, gy1, loLog, hiLog);
+
+    for (int i = 0; i < S->seg; i++) {
+        double x0 = spsXPos((double)i, gx0, gx1, nM - 1), y0 = spsYPos(M[i].sps, gy0, gy1, loLog, hiLog);
+        double x1 = spsXPos((double)(i + 1), gx0, gx1, nM - 1), y1 = spsYPos(M[i + 1].sps, gy0, gy1, loLog, hiLog);
+        Rgb mc = hexRgb(M[i + 1].col);
+        CGContextSaveGState(ctx);
+        CGContextMoveToPoint(ctx, x0, gy1); CGContextAddLineToPoint(ctx, x0, y0);
+        CGContextAddLineToPoint(ctx, x1, y1); CGContextAddLineToPoint(ctx, x1, gy1);
+        CGContextClosePath(ctx); CGContextClip(ctx);
+        CGFloat locs[2] = { 0.0, 1.0 };
+        CGFloat cols[8] = { mc.r, mc.g, mc.b, 0.20, mc.r, mc.g, mc.b, 0.0 };
+        CGGradientRef gr = CGGradientCreateWithColorComponents(cs, cols, locs, 2);
+        CGContextDrawLinearGradient(ctx, gr, CGPointMake(0.0, fmin(y0, y1)), CGPointMake(0.0, gy1), 0);
+        CGGradientRelease(gr);
+        CGContextRestoreGState(ctx);
+    }
+    if (S->u > 0.001) {
+        double x0 = spsXPos((double)S->seg, gx0, gx1, nM - 1), y0 = spsYPos(M[S->seg].sps, gy0, gy1, loLog, hiLog);
+        Rgb mc = hexRgb(M[S->seg + 1].col);
+        CGContextSaveGState(ctx);
+        CGContextMoveToPoint(ctx, x0, gy1); CGContextAddLineToPoint(ctx, x0, y0);
+        CGContextAddLineToPoint(ctx, curX, curY); CGContextAddLineToPoint(ctx, curX, gy1);
+        CGContextClosePath(ctx); CGContextClip(ctx);
+        CGFloat locs[2] = { 0.0, 1.0 };
+        CGFloat cols[8] = { mc.r, mc.g, mc.b, 0.20, mc.r, mc.g, mc.b, 0.0 };
+        CGGradientRef gr = CGGradientCreateWithColorComponents(cs, cols, locs, 2);
+        CGContextDrawLinearGradient(ctx, gr, CGPointMake(0.0, fmin(y0, curY)), CGPointMake(0.0, gy1), 0);
+        CGGradientRelease(gr);
+        CGContextRestoreGState(ctx);
+    }
+
+    CGContextSaveGState(ctx);
+    CGContextSetLineWidth(ctx, 2.7); CGContextSetLineCap(ctx, kCGLineCapRound);
+    for (int i = 0; i < S->seg; i++) {
+        double x0 = spsXPos((double)i, gx0, gx1, nM - 1), y0 = spsYPos(M[i].sps, gy0, gy1, loLog, hiLog);
+        double x1 = spsXPos((double)(i + 1), gx0, gx1, nM - 1), y1 = spsYPos(M[i + 1].sps, gy0, gy1, loLog, hiLog);
+        setRgb(ctx, hexRgb(M[i + 1].col), 1.0, true);
+        CGContextMoveToPoint(ctx, x0, y0); CGContextAddLineToPoint(ctx, x1, y1); CGContextStrokePath(ctx);
+    }
+    if (S->u > 0.001) {
+        double x0 = spsXPos((double)S->seg, gx0, gx1, nM - 1), y0 = spsYPos(M[S->seg].sps, gy0, gy1, loLog, hiLog);
+        setRgb(ctx, hexRgb(M[S->seg + 1].col), 1.0, true);
+        CGContextMoveToPoint(ctx, x0, y0); CGContextAddLineToPoint(ctx, curX, curY); CGContextStrokePath(ctx);
+    }
+    CGContextRestoreGState(ctx);
+
+    for (int i = 0; i <= S->seg; i++) {
+        double x = spsXPos((double)i, gx0, gx1, nM - 1), y = spsYPos(M[i].sps, gy0, gy1, loLog, hiLog);
+        setRgb(ctx, hexRgb(M[i].col), 1.0, false);
+        CGContextAddArc(ctx, x, y, 2.7, 0.0, 2.0 * OAK_PI, 0); CGContextFillPath(ctx);
+    }
+
+    setRgb(ctx, curCol, 0.16, false); CGContextAddArc(ctx, curX, curY, 9.0, 0.0, 2.0 * OAK_PI, 0); CGContextFillPath(ctx);
+    setRgb(ctx, curCol, 0.30, false); CGContextAddArc(ctx, curX, curY, 5.8, 0.0, 2.0 * OAK_PI, 0); CGContextFillPath(ctx);
+    setRgb(ctx, curCol, 1.0, false);  CGContextAddArc(ctx, curX, curY, 3.8, 0.0, 2.0 * OAK_PI, 0); CGContextFillPath(ctx);
+    setRgb(ctx, white, 1.0, true); CGContextSetLineWidth(ctx, 1.5);
+    CGContextAddArc(ctx, curX, curY, 3.8, 0.0, 2.0 * OAK_PI, 0); CGContextStrokePath(ctx);
+
+    {
+        double tx[16]; int t0[16], t1[16], nt = 0; char tl[16][4];
+        for (int i = 0; i < nM - 1 && nt < 15; i++) {
+            char m3[4]; snprintf(m3, sizeof m3, "%.3s", M[i].date);
+            if (!nt || strcmp(tl[nt - 1], m3)) { t0[nt] = t1[nt] = i; memcpy(tl[nt], m3, 4u); nt++; }
+            else t1[nt - 1] = i;
+        }
+        for (int i = 0; i < nt; i++) {
+            tx[i] = i == 0 ? 0.0 : i == nt - 1 ? (double)(nM - 1) : 0.5 * (double)(t0[i] + t1[i]);
+            int al = i == 0 ? 0 : i == nt - 1 ? 2 : 1;
+            drawRadarText(ctx, cs, F->small, spsXPos(tx[i], gx0, gx1, nM - 1), 474.0, al, muted, 1.0, "%s", tl[i]);
+        }
+    }
+
+    setRgb(ctx, hexRgb("#edf2f7"), 1.0, false);
+    CGContextFillRect(ctx, CGRectMake(0.0, H - 3.5, W, 3.5));
+    setRgb(ctx, curCol, 0.92, false);
+    CGContextFillRect(ctx, CGRectMake(0.0, H - 3.5, W * clampD(S->prog, 0.0, 1.0), 3.5));
+
+    CGContextRestoreGState(ctx);
+}
+static bool writeAllFd(int fd, const void *buf, size_t n) {
+    const uint8_t *p = buf;
+    for (size_t g = 0u; g < n; ) {
+        ssize_t w = write(fd, p + g, n - g);
+        if (w <= 0) { if (w < 0 && errno == EINTR) continue; return false; }
+        g += (size_t)w;
+    }
+    return true;
+}
+static void writeRadarMp4(const char *outPath, const RadarStep *M, int nM, const size_t ac[9], const double axPpo[8], double ppoAll, double ppoSps, const char *best) {
+    enum { PW = 1920, PH = 1040, FPS = 60, SWEEP = 26, HOLD = 180 };
+    const size_t fsz = (size_t)PW * (size_t)PH * 4u;
+    uint8_t *pix = xcal(fsz, 1u);
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(pix, PW, PH, 8, PW * 4, cs, kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
+    if (!ctx) die("radar bitmap");
+    CGContextSetAllowsAntialiasing(ctx, true);
+    CGContextSetShouldAntialias(ctx, true);
+    CGContextSetAllowsFontSmoothing(ctx, true);
+    CGContextSetShouldSmoothFonts(ctx, true);
+    CGContextTranslateCTM(ctx, 0.0, (CGFloat)PH);
+    CGContextScaleCTM(ctx, 2.0, -2.0);
+    RadarFonts F = loadRadarFonts();
+
+    int p[2]; if (pipe(p)) die("radar pipe");
+    fcntl(p[1], F_SETFD, FD_CLOEXEC);
+    char *av[] = {
+        "ffmpeg", "-y", "-v", "error",
+        "-f", "rawvideo", "-pix_fmt", "bgra", "-s", "1920x1040", "-r", "60", "-i", "pipe:0",
+        "-vf", "scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p",
+        "-c:v", "libx264", "-profile:v", "high", "-level:v", "4.2",
+        "-preset", "veryslow", "-tune", "animation", "-crf", "24", "-g", "240", "-bf", "6",
+        "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+        "-movflags", "+faststart", "-f", "mp4", (char *)outPath, NULL
+    };
+    pid_t pid = spawnProc(av, NULL, p[0], -2, -1, false, true);
+    close(p[0]);
+
+    int animTotal = 0;
+    for (int seg = 0; seg < nM - 1; seg++) animTotal += seg < 8 ? 38 : 22;
+
+    bool ok = true;
+    RadarFrameState st = {0};
+    st.seg = nM - 2; st.u = 1.0; st.prog = 1.0;
+    for (int m = 0; m < nM - 1; m++) st.ghostA[m] = 1.0;
+    radarTargetYs(M[nM - 1].overall, ppoAll, &st.yOak, &st.yPpo, &st.yRnd);
+    st.eraA = nM - 1; st.eraB = nM - 1; st.eraMix = 0.0;
+    drawRadarFrame(ctx, cs, &F, M, nM, ac, axPpo, ppoAll, ppoSps, best, &st);
+    ok = writeAllFd(p[1], pix, fsz);
+
+    for (int i = 1; i <= SWEEP && ok; i++) {
+        double k = easeCubic((double)i / (double)SWEEP);
+        double tPos = lerpD((double)(nM - 1), 0.0, k);
+        int seg = (int)floor(tPos);
+        if (seg >= nM - 1) { seg = nM - 2; st.u = 1.0; } else st.u = tPos - (double)seg;
+        st.seg = seg; st.prog = 1.0 - k;
+        for (int m = 0; m < nM - 1; m++) st.ghostA[m] = clampD((tPos - (double)m) * 2.0, 0.0, 1.0);
+        double ov = lerpD(M[st.seg].overall, M[st.seg + 1].overall, st.u), tO, tP, tR;
+        radarTargetYs(ov, ppoAll, &tO, &tP, &tR);
+        st.yOak = lerpD(st.yOak, tO, 0.25); st.yPpo = lerpD(st.yPpo, tP, 0.25); st.yRnd = lerpD(st.yRnd, tR, 0.25);
+        st.eraA = nM - 1; st.eraB = 0; st.eraMix = k;
+        drawRadarFrame(ctx, cs, &F, M, nM, ac, axPpo, ppoAll, ppoSps, best, &st);
+        ok = writeAllFd(p[1], pix, fsz);
+    }
+
+    radarTargetYs(M[0].overall, ppoAll, &st.yOak, &st.yPpo, &st.yRnd);
+    memset(st.ghostA, 0, sizeof st.ghostA);
+    int fIdx = 0;
+    for (int seg = 0; seg < nM - 1 && ok; seg++) {
+        int steps = seg < 8 ? 38 : 22;
+        for (int s = 0; s < steps && ok; s++) {
+            double u = smoothD((double)s / (double)steps);
+            st.seg = seg; st.u = u; st.prog = (double)fIdx / (double)animTotal;
+            double tPos = (double)seg + u;
+            for (int m = 0; m < nM - 1; m++) {
+                double target = tPos - (double)m >= 0.05 ? 1.0 : 0.0;
+                st.ghostA[m] += (target - st.ghostA[m]) * 0.22;
+            }
+            double ov = lerpD(M[seg].overall, M[seg + 1].overall, u), tO, tP, tR;
+            radarTargetYs(ov, ppoAll, &tO, &tP, &tR);
+            st.yOak += (tO - st.yOak) * 0.22; st.yPpo += (tP - st.yPpo) * 0.22; st.yRnd += (tR - st.yRnd) * 0.22;
+            st.eraA = seg; st.eraB = seg + 1; st.eraMix = clampD((u - 0.35) / 0.30, 0.0, 1.0);
+            drawRadarFrame(ctx, cs, &F, M, nM, ac, axPpo, ppoAll, ppoSps, best, &st);
+            ok = writeAllFd(p[1], pix, fsz);
+            fIdx++;
+        }
+    }
+
+    st.seg = nM - 2; st.u = 1.0; st.prog = 1.0; st.eraA = nM - 1; st.eraB = nM - 1; st.eraMix = 0.0;
+    double tO, tP, tR; radarTargetYs(M[nM - 1].overall, ppoAll, &tO, &tP, &tR);
+    for (int i = 0; i < HOLD && ok; i++) {
+        for (int m = 0; m < nM - 1; m++) st.ghostA[m] = i < 15 ? st.ghostA[m] + (1.0 - st.ghostA[m]) * 0.35 : 1.0;
+        st.yOak = i < 15 ? st.yOak + (tO - st.yOak) * 0.35 : tO;
+        st.yPpo = i < 15 ? st.yPpo + (tP - st.yPpo) * 0.35 : tP;
+        st.yRnd = i < 15 ? st.yRnd + (tR - st.yRnd) * 0.35 : tR;
+        if (i <= 15) drawRadarFrame(ctx, cs, &F, M, nM, ac, axPpo, ppoAll, ppoSps, best, &st);
+        ok = writeAllFd(p[1], pix, fsz);
+    }
+
+    close(p[1]);
+    int status = 0; while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    freeRadarFonts(&F); CGContextRelease(ctx); CGColorSpaceRelease(cs); free(pix);
+    if (!ok || !WIFEXITED(status) || WEXITSTATUS(status)) { unlink(outPath); die("radar ffmpeg"); }
+}
+static char *trimLine(char *s) {
+    char *p = s; while (*p && isspace((unsigned char)*p)) p++;
+    size_t n = strlen(p); while (n && isspace((unsigned char)p[n - 1u])) p[--n] = '\0';
+    return xdup(p);
+}
+static void parseGhRepo(const char *remote, char out[256]) {
+    const char *p = strstr(remote, "github.com");
+    if (!p) die("origin remote is not github.com: %s", remote);
+    p += 10; if (*p == ':' || *p == '/') p++;
+    size_t n = strlen(p);
+    while (n && isspace((unsigned char)p[n - 1u])) n--;
+    if (n >= 4u && !memcmp(p + n - 4u, ".git", 4u)) n -= 4u;
+    if (!n || n >= 256u) die("bad github remote: %s", remote);
+    memcpy(out, p, n); out[n] = '\0';
+}
+static char *uploadRadarMp4(const char *mp4Path, const char *sha) {
+    char *cachePath = xdup(pf("%s/radar-upload.json", BENCH));
+    if (isKind(cachePath, S_IFREG)) {
+        JV *c = jFile(cachePath);
+        const JV *cs = jGet(c, "sha"), *cu = jGet(c, "url");
+        if (cs && cu && cs->k == JS && cu->k == JS && !strcmp(cs->s, sha) && *cu->s) {
+            char *u = xdup(cu->s); jFree(c); free(cachePath); return u;
+        }
+        jFree(c);
+    }
+    char *rmRaw = NULL, *ga[] = { "git","remote","get-url","origin",NULL };
+    if (runProc(ga, REPO, &rmRaw, 1, false)) die("git remote origin");
+    char slug[256]; parseGhRepo(rmRaw, slug); free(rmRaw);
+    char *idRaw = NULL, *ia[] = { "gh","api",pf("repos/%s", slug),"--jq",".id",NULL };
+    if (runProc(ia, REPO, &idRaw, 1, false)) die("gh api repo id");
+    char *repoId = trimLine(idRaw); free(idRaw);
+    char *tokRaw = NULL, *ta[] = { "gh","auth","token",NULL };
+    if (runProc(ta, REPO, &tokRaw, 1, false)) die("gh auth token");
+    char *tok = trimLine(tokRaw); free(tokRaw);
+
+    int inP[2], outP[2]; if (pipe(inP) || pipe(outP)) die("upload pipe");
+    fcntl(inP[1], F_SETFD, FD_CLOEXEC); fcntl(outP[0], F_SETFD, FD_CLOEXEC);
+    char *ep = xdup(pf("https://uploads.github.com/user-attachments/assets?name=%s&content_type=video%%2Fmp4&repository_id=%s", baseOf(mp4Path), repoId));
+    char *ca[] = { "curl","-fsS","-X","POST","-K","-",ep,"-H","Content-Type: application/octet-stream","-H","Accept: application/vnd.github+json","--data-binary",pf("@%s", mp4Path),NULL };
+    pid_t pid = spawnProc(ca, REPO, inP[0], outP[1], -1, false, true);
+    close(inP[0]); close(outP[1]);
+    char *cfg = xdup(pf("header = \"Authorization: Bearer %s\"\n", tok));
+    bool ok = writeAllFd(inP[1], cfg, strlen(cfg));
+    memset(cfg, 0, strlen(cfg)); free(cfg);
+    memset(tok, 0, strlen(tok)); free(tok);
+    free(repoId); free(ep);
+    close(inP[1]);
+
+    char *resp = NULL; size_t rl = 0u; FILE *m = open_memstream(&resp, &rl);
+    char tmp[4096]; ssize_t rd;
+    while ((rd = read(outP[0], tmp, sizeof tmp)) > 0 || (rd < 0 && errno == EINTR)) if (rd > 0) fwrite(tmp, 1u, (size_t)rd, m);
+    fclose(m); close(outP[0]);
+    int st = 0; while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    if (!ok || !WIFEXITED(st) || WEXITSTATUS(st)) { free(resp); free(cachePath); die("upload radar mp4"); }
+
+    JV *j = jParse(resp); free(resp);
+    const JV *ju = jGet(j, "url");
+    if (!ju || ju->k != JS || !*ju->s) { jFree(j); free(cachePath); die("upload response missing url"); }
+    char *url = xdup(ju->s); jFree(j);
+    mkdirP(BENCH);
+    char *cacheJson = xdup(pf("{\"sha\": \"%s\", \"url\": \"%s\"}\n", sha, url));
+    writeAll(cachePath, cacheJson, strlen(cacheJson));
+    free(cacheJson); free(cachePath);
+    return url;
 }
 static void cmdRadar(void) {
     static const char *const PN[3] = {"oracle","ppo","random"};
@@ -898,7 +1404,11 @@ static void cmdRadar(void) {
         {"Nov 20, 2026", "Gemini Neon", "#3b82f6", 8636290.0, 0.546266, {0.657170, 0.617924, 0.600044, 0.886205, 0.851351, 0.298010, 0.263160, 0.381700}},
         {"Nov 20, 2026", "Gemini Neon", "#3b82f6", 9325948.0, 0.552383, {0.672955, 0.619074, 0.607066, 0.887465, 0.848672, 0.302466, 0.272424, 0.383059}},
         {"Nov 20, 2026", "Gemini Neon", "#3b82f6", 11725835.0, 0.555341, {0.692757, 0.619074, 0.607066, 0.887465, 0.848877, 0.302466, 0.273073, 0.383053}},
-        {"Nov 21, 2026", "Gemini Neon", "#3b82f6", 12197512.863, 0.5559800397366652, {0.6927573851102649, 0.6243956582111366, 0.6051892855762316, 0.8877230466056998, 0.851861989293629, 0.3024661016914101, 0.27307342473237917, 0.3830650126651776}}
+        {"Nov 21, 2026", "Gemini Neon", "#3b82f6", 12197512.863, 0.5559800397366652, {0.6927573851102649, 0.6243956582111366, 0.6051892855762316, 0.8877230466056998, 0.851861989293629, 0.3024661016914101, 0.27307342473237917, 0.3830650126651776}},
+        {"Dec 11, 2026", "Codex \xc2\xb7 GPT 6.3 Astra", "#14b8a6", 12828237.369, 0.5560, {0.6928, 0.6244, 0.6052, 0.8877, 0.8519, 0.3025, 0.2731, 0.3831}},
+        {"Dec 12, 2026", "Claude Fable 5.2", "#c026d3", 14271686.580, 0.5560, {0.6928, 0.6244, 0.6052, 0.8877, 0.8519, 0.3025, 0.2731, 0.3831}},
+        {"Dec 13, 2026", "Claude Opus 5.5", "#6366f1", 16812978.286, 0.5830, {0.6814, 0.6540, 0.7836, 0.9018, 0.8537, 0.3002, 0.2721, 0.3828}},
+        {"Dec 13, 2026", "Gemini Neon", "#3b82f6", 18990580.544, 0.5845, {0.6778, 0.6644, 0.7898, 0.8963, 0.8587, 0.3048, 0.2731, 0.3783}}
     };
     enum { HISTORY = sizeof HIST / sizeof HIST[0] };
     char *best = readLine(pf("%s/best", REPO)); Rec *oak = loadRec(pf("%s/%s", BENCH, best)); JV *lk = jFile(pf("%s/%s/baselines.json", BENCH, best)); RCache rc = {0};
@@ -918,17 +1428,24 @@ static void cmdRadar(void) {
     RadarStep M[HISTORY + 1];
     memcpy(M, HIST, sizeof HIST);
     const int current = HISTORY;
-    M[current] = (RadarStep){ "Current best", "Codex \xc2\xb7 GPT 6.3 Astra", "#14b8a6", sps[0], ax[8][0], {0} };
+    M[current] = (RadarStep){ "Current best", "Gemini Neon", "#3b82f6", sps[0], ax[8][0], {0} };
     for (int i = 0; i < 8; i++) M[current].axes[i] = ax[i][0];
-    char *svg = xdup(pf("%s/oak-performance-radar.svg", REPO)), *tmpSvg = xdup(pf("%s/.oak-performance-radar.%d.svg", REPO, (int)getpid()));
-    FILE *sf = fopen(tmpSvg, "wb"); if (!sf) { free(tmpSvg); free(svg); die("radar svg"); }
-    writeRadarSvg(sf, M, current + 1, ac, axPpo, ax[8][2], sps[2], best);
-    if (fclose(sf) || rename(tmpSvg, svg)) { unlink(tmpSvg); free(tmpSvg); free(svg); die("rename svg"); }
-    free(tmpSvg); free(svg);
+    char *mp4 = xdup(pf("%s/oak-performance-radar.mp4", REPO)), *tmpMp4 = xdup(pf("%s/.oak-performance-radar.%d.mp4", REPO, (int)getpid()));
+    writeRadarMp4(tmpMp4, M, current + 1, ac, axPpo, ax[8][2], sps[2], best);
+    if (rename(tmpMp4, mp4)) { unlink(tmpMp4); free(tmpMp4); free(mp4); die("rename mp4"); }
+    struct stat ms = {0}; stat(mp4, &ms);
+    char sha[65]; shaFile(mp4, sha);
+    char *videoUrl = uploadRadarMp4(mp4, sha);
+    free(tmpMp4); free(mp4);
     char rmP[PATH_MAX]; snprintf(rmP, sizeof rmP, "%s/README.md", REPO); char *rm = readAll(rmP, NULL);
     const char *mk = "<details>\n<summary>For Agents</summary>\n", *hd = strstr(rm, mk); if (!hd) die("README");
+    const char *bf = strstr(rm, "butterfly.webp"), *bfEnd = bf ? strchr(bf, '\n') : NULL;
+    const char *alb = strstr(rm, "[The Alberta Plan");
+    if (!bfEnd || !alb || alb <= bfEnd || alb > hd) die("README radar slot");
     FILE *rf = fopen(rmP, "wb"); if (!rf) die("README");
-    fwrite(rm, 1u, (size_t)(hd - rm) + strlen(mk), rf);
+    fwrite(rm, 1u, (size_t)(bfEnd - rm) + 1u, rf);
+    fprintf(rf, "\n%s\n\n", videoUrl);
+    fwrite(alb, 1u, (size_t)(hd - alb) + strlen(mk), rf);
     fprintf(rf, "\n### OaK evolution\n\nNormalized score `(agent - random) / (oracle - random)` across all %zu environments (32 seeds x 1M steps, final 100k aligned to recording windows, current best `%.7s`). Categories: ", ne, best);
     for (int i = 0; i < 8; i++) fprintf(rf, "%s`%s` (n=%zu)", i ? ", " : "", CT[i], ac[i]);
     fputs(".\n\n| Date | Model | Steps/s | Overall | Control | Navigation | Memory | Decision | Prediction | World | Games | Puzzles |\n|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n", rf);
@@ -949,7 +1466,9 @@ static void cmdRadar(void) {
     for (size_t e = 0u; e < ne; e++) fprintf(rf, "| %s | %s | %s | %s | %s | %s | %s |\n", rs[e].env, rs[e].cat, fmtVal(rs[e].m[0]), fmtVal(rs[e].m[1]), fmtVal(rs[e].m[3]), fmtVal(rs[e].m[2]), fmtVal((rs[e].m[0] - rs[e].m[3]) / (rs[e].m[1] - rs[e].m[3])));
     fputs("\n</details>\n", rf);
     fclose(rf); free(rm); for (int g = 0; g < 9; g++) printf("%-11s n=%3zu  OaK %+.3f  Oracle %+.3f  PPO %+.3f  Random %+.3f\n", g < 8 ? CT[g] : "all", ac[g], ax[g][0], ax[g][1], ax[g][2], ax[g][3]);
-    free(best); free(rs); freeRec(oak);
+    printf("radar: oak-performance-radar.mp4 (%.1f KB, 1920x1040 @ 60fps, H.264 +faststart)\n", (double)ms.st_size / 1024.0);
+    printf("url:   %s\n", videoUrl);
+    free(videoUrl); free(best); free(rs); freeRec(oak);
 }
 
 int main(int argc, char **argv) {
@@ -957,7 +1476,7 @@ int main(int argc, char **argv) {
     if (_NSGetExecutablePath(raw, &sz) || !realpath(raw, self)) die("self"); snprintf(cp, sizeof cp, "%s", self); if (!realpath(dirname(cp), REPO)) die("repo");
     snprintf(BENCH, sizeof BENCH, "%s/.oak-benchmarks", REPO); snprintf(src, sizeof src, "%s/fleet.c", REPO); struct stat sS, sE;
     if (!stat(src, &sS) && !stat(self, &sE) && (sS.st_mtimespec.tv_sec > sE.st_mtimespec.tv_sec || (sS.st_mtimespec.tv_sec == sE.st_mtimespec.tv_sec && sS.st_mtimespec.tv_nsec > sE.st_mtimespec.tv_nsec))) {
-        char tmp[PATH_MAX]; snprintf(tmp, sizeof tmp, "%s.rebuild.%d", self, (int)getpid()); char *cc[] = { "clang","-O3","-mcpu=apple-m4","-std=c11","-fno-fast-math","-ffp-contract=off","-Wall","-Wextra",src,"-lm","-lpthread","-o",tmp,NULL };
+        char tmp[PATH_MAX]; snprintf(tmp, sizeof tmp, "%s.rebuild.%d", self, (int)getpid()); char *cc[] = { "clang","-O3","-mcpu=apple-m4","-std=c11","-fno-fast-math","-ffp-contract=off","-Wall","-Wextra",src,"-lm","-lpthread","-framework","CoreGraphics","-framework","CoreText","-framework","CoreFoundation","-o",tmp,NULL };
         if (runProc(cc, REPO, NULL, 0, false) || rename(tmp, self)) { unlink(tmp); die("self-rebuild"); } execv(self, argv); die("execv");
     }
     const char *verb = argc > 1 ? argv[1] : "judge";

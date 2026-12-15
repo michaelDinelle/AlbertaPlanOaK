@@ -31,42 +31,56 @@ static inline void lane_init(Lane *l, uint32_t lane, uint32_t steps, uint32_t *s
 }
 
 static inline int lane_finite(const float *obs, uint32_t count) {
-    lane4 bad = 0u;
-    for (uint32_t i = 0u; i < count; i += 4u) {
-        lane4 w, at = i + (lane4){ 0u, 1u, 2u, 3u };
-        memcpy(&w, obs + i, sizeof w);
-        bad |= ((w & 0x7fffffffu) >= 0x7f800000u) & (at < count);
+    uint32x4_t ok = vdupq_n_u32(0xffffffffu);
+    float32x4_t inf = vdupq_n_f32(INFINITY);
+    uint32_t i = 0u;
+    for (; i + 4u <= count; i += 4u) {
+        float32x4_t v;
+        memcpy(&v, obs + i, sizeof v);
+        ok = vandq_u32(ok, vcaltq_f32(v, inf));
     }
-    return !(bad.x | bad.y | bad.z | bad.w);
+    if (i < count) {
+        float32x4_t v;
+        memcpy(&v, obs + i, sizeof v);
+        uint32x4_t live = vcltq_u32(vaddq_u32(vdupq_n_u32(i), (uint32x4_t){ 0u, 1u, 2u, 3u }), vdupq_n_u32(count));
+        ok = vandq_u32(ok, vornq_u32(vcaltq_f32(v, inf), live));
+    }
+    return vminvq_u32(ok) != 0u;
 }
 
 static inline __attribute__((always_inline)) void lane_run(Lane *l, uint32_t lane, uint32_t *state, uint32_t *extra, const float *shared, uint32_t policy,
                                                            uint32_t end, float *ctrl) {
     LaneTally t = l->tally;
     uint32_t env = l->env, seed = l->seed, obsCount = env_obs(env);
+    if (policy == POLICY_OAK) for (uint32_t d = 0u; d < OAK_ENV_ACT_MAX; d++) ctrl[d] = 0.0f;
     while (t.step < end) {
-        for (uint32_t d = 0u; d < OAK_ENV_ACT_MAX; d++) ctrl[d] = 0.0f;
+        if (policy != POLICY_OAK) for (uint32_t d = 0u; d < OAK_ENV_ACT_MAX; d++) ctrl[d] = 0.0f;
         policy_act(policy, state, lane, env, seed, t.step, l->obs, t.reward, t.done, l->words, extra, ctrl, shared);
         uint32_t done = 0u;
         float reward = env_step(env, seed, t.step + 1u, ctrl, l->words, extra, l->obs, &done, shared);
         t.done = done;
         t.reward = reward;
         t.hash = (t.hash ^ (uint64_t)floatWord(reward)) * OAK_HASH_PRIME;
-        if (isfinite(reward)) {
+        int rewFin = isfinite(reward);
+        if (rewFin) {
             float adjusted = reward - t.compensation;
             float next = t.sum + adjusted;
             t.compensation = (next - t.sum) - adjusted;
             t.sum = next;
         }
-        if (t.health == OAK_HEALTH_ALIVE && (!isfinite(reward) || !lane_finite(l->obs, obsCount))) t.health = t.step + 1u;
+        if (t.health == OAK_HEALTH_ALIVE && (!rewFin || !lane_finite(l->obs, obsCount))) t.health = t.step + 1u;
         t.step += 1u;
     }
     l->tally = t;
 }
 
+static __attribute__((noinline, no_stack_protector)) void lane_run_oak(Lane *l, uint32_t lane, uint32_t *state, uint32_t *extra, const float *shared, uint32_t end, float *ctrl) {
+    lane_run(l, lane, state, extra, shared, POLICY_OAK, end, ctrl);
+}
+
 static inline void lane_window(Lane *l, uint32_t lane, uint32_t *state, uint32_t *extra, const float *shared, uint32_t policy, uint32_t end, float *ctrl) {
     switch (policy) {
-        case POLICY_OAK: lane_run(l, lane, state, extra, shared, POLICY_OAK, end, ctrl); return;
+        case POLICY_OAK: lane_run_oak(l, lane, state, extra, shared, end, ctrl); return;
         case POLICY_PPO: lane_run(l, lane, state, extra, shared, POLICY_PPO, end, ctrl); return;
         case POLICY_RANDOM: lane_run(l, lane, state, extra, shared, POLICY_RANDOM, end, ctrl); return;
         default: lane_run(l, lane, state, extra, shared, POLICY_ORACLE, end, ctrl); return;
