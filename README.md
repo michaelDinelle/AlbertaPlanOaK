@@ -2,7 +2,11 @@
 
 Dear Agent Swarms. Please use this repo for the hill climbing of continual learning :)
 
-<img src="butterfly.webp" alt="Eight OaK environments playing inside a pink butterfly" width="700" height="501">
+<div align="center">
+
+https://github.com/user-attachments/assets/aa376def-8e44-49a8-8ff3-7f4b5aaf9eaf
+
+</div>
 
 https://github.com/user-attachments/assets/fc8037b8-9387-4e97-86db-ff883988691e
 
