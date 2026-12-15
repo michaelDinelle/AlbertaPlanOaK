@@ -5,6 +5,7 @@
 /.oak-benchmarks/
 
 media/*.mp4
+/oak-performance-radar.mp4
 
 __pycache__/
 *.py[cod]
