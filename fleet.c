@@ -1229,7 +1229,7 @@ static bool writeAllFd(int fd, const void *buf, size_t n) {
     return true;
 }
 static void writeRadarMp4(const char *outPath, const RadarStep *M, int nM, const size_t ac[9], const double axPpo[8], double ppoAll, double ppoSps, const char *best) {
-    enum { PW = 1920, PH = 1040, FPS = 60, SWEEP = 26, HOLD = 180 };
+    enum { PW = 1920, PH = 1040, FPS = 60, SWEEP = 26, SETTLE = 16 };
     const size_t fsz = (size_t)PW * (size_t)PH * 4u;
     uint8_t *pix = xcal(fsz, 1u);
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
@@ -1310,12 +1310,12 @@ static void writeRadarMp4(const char *outPath, const RadarStep *M, int nM, const
 
     st.seg = nM - 2; st.u = 1.0; st.prog = 1.0; st.eraA = nM - 1; st.eraB = nM - 1; st.eraMix = 0.0;
     double tO, tP, tR; radarTargetYs(M[nM - 1].overall, ppoAll, &tO, &tP, &tR);
-    for (int i = 0; i < HOLD && ok; i++) {
-        for (int m = 0; m < nM - 1; m++) st.ghostA[m] = i < 15 ? st.ghostA[m] + (1.0 - st.ghostA[m]) * 0.35 : 1.0;
-        st.yOak = i < 15 ? st.yOak + (tO - st.yOak) * 0.35 : tO;
-        st.yPpo = i < 15 ? st.yPpo + (tP - st.yPpo) * 0.35 : tP;
-        st.yRnd = i < 15 ? st.yRnd + (tR - st.yRnd) * 0.35 : tR;
-        if (i <= 15) drawRadarFrame(ctx, cs, &F, M, nM, ac, axPpo, ppoAll, ppoSps, best, &st);
+    for (int i = 0; i < SETTLE && ok; i++) {
+        for (int m = 0; m < nM - 1; m++) st.ghostA[m] = i + 1 < SETTLE ? st.ghostA[m] + (1.0 - st.ghostA[m]) * 0.35 : 1.0;
+        st.yOak = i + 1 < SETTLE ? st.yOak + (tO - st.yOak) * 0.35 : tO;
+        st.yPpo = i + 1 < SETTLE ? st.yPpo + (tP - st.yPpo) * 0.35 : tP;
+        st.yRnd = i + 1 < SETTLE ? st.yRnd + (tR - st.yRnd) * 0.35 : tR;
+        drawRadarFrame(ctx, cs, &F, M, nM, ac, axPpo, ppoAll, ppoSps, best, &st);
         ok = writeAllFd(p[1], pix, fsz);
     }
 
