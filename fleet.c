@@ -1439,7 +1439,7 @@ static void cmdRadar(void) {
     free(tmpMp4); free(mp4);
     char rmP[PATH_MAX]; snprintf(rmP, sizeof rmP, "%s/README.md", REPO); char *rm = readAll(rmP, NULL);
     const char *mk = "<details>\n<summary>For Agents</summary>\n", *hd = strstr(rm, mk); if (!hd) die("README");
-    const char *bf = strstr(rm, "</div>"), *bfEnd = bf ? strchr(bf, '\n') : NULL;
+    const char *bf = strstr(rm, "butterfly.webp"), *bfClose = bf ? strstr(bf, "</p>") : NULL, *bfEnd = bfClose ? strchr(bfClose, '\n') : NULL;
     const char *alb = strstr(rm, "[The Alberta Plan");
     if (!bfEnd || !alb || alb <= bfEnd || alb > hd) die("README radar slot");
     FILE *rf = fopen(rmP, "wb"); if (!rf) die("README");
