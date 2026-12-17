@@ -7,7 +7,7 @@
 _Static_assert(OAK_CAPACITY % 4u == 0u, "");
 
 #define OAK_TAP_LEVELS 7u
-#define OAK_TRACE_LEVELS_OF(obs) ((OAK_CAPACITY / (obs)) >= (1u + OAK_TAP_LEVELS) ? OAK_TAP_LEVELS : 3u)
+#define OAK_TRACE_LEVELS_OF(obs) ((OAK_CAPACITY / (obs)) >= (1u + OAK_TAP_LEVELS) ? OAK_TAP_LEVELS : 2u)
 #define OAK_ACTION_PARAMS (2u * OAK_ENV_ACT_MAX)
 #define OAK_POLICY_MAX OAK_ENV_ACT_MAX
 #define OAK_OBSERVATION_LIMIT OAK_ENV_OBS_MAX
