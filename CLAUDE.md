@@ -1,5 +1,19 @@
 # AGENTS
 
+## Dear agents,
+
+OaK exists to solve online continual learning under the **Big World Hypothesis**. How can an agent continually improve through ordinary experience in a world vastly more complex than itself?
+
+The Alberta Plan is our research direction. Its proposed mechanisms must earn their place empirically. Missing features are neither obligations nor evidence of failed ideas.
+
+Reason independently from current code, first principles and primary research. Never consult Git history for research direction. Only survivors are committed, making it an inherently biased record.
+
+Your job is to hill-climb the general learning algorithm. Aim for breakthroughs. Preserve accumulated progress. The gate enforces that discipline.
+
+Ask yourself what would still limit OaK if every benchmark were replaced tomorrow. Solve that problem.
+
+When OaK saturates the suite, autonomously expand it with harder, more diverse environments. The research problem is open-ended.
+
 ## The Alberta Plan
 
 
@@ -42,7 +56,7 @@ When a rule drifts from the cited research, fix the rule — never preserve folk
 7. **Greenfield. There is only one way things work.** Never keep a second way of doing something around to cover for the first — replace and delete. If data that should be there is missing, fail loudly; never quietly try something else. Every file has exactly one layout, with no version numbers and no readers that check "which kind is this?": when a layout changes, convert the existing data once and delete every trace of the old one, code and words alike. Code that exists to perform that one-time conversion is itself a trace: it is written, run over everything, and deleted within the same change — one-time code that survives is a second way. Nothing anywhere — no code, no setting, no message shown to a person — may mention or handle an "old" or "legacy" anything, and no writing about the system may attach version labels to anything. Old data, once converted, is just data.
 8. **Fleet lanes are independent agents.** One stream per seed, zero cross-lane coupling. Lane-disjointness is the acceptance test for every engine change. A try's lanes must be bitwise equal to the same binary's lanes in the full fleet; nothing a lane allocates or computes depends on how many lanes run.
 9. **Proof matches risk.** Changes that preserve every floating-point op ship on a bitwise A/B check against the best fleet. Changes that reorder arithmetic ship only on the paired population gate against the best fleet.
-10. **No commentary, only code.** No comments, no docstrings, no doc files of any kind. Names and structure carry all meaning; if code needs a comment to be understood, rewrite the code. Knowledge that can't live in code lives in git history, skills, or memory — never in the repo as prose.
+10. **No commentary, only code.** No comments, no docstrings, no doc files of any kind. Names and structure carry all meaning; if code needs a comment to be understood, rewrite the code.
 11. **No environment cherry-picking under any circumstances.** Every run uses every environment. `./fleet.py try` runs the first seed of every environment's block at the full horizon, and when that is a close call (no signal while mean, IQM and median all improve) it adds the next three seeds of every block for the candidate and the champion; every other run uses every seed the best uses. Seeds are never chosen or changed after seeing results. Do not write agent code that only works for one environment. A verdict may test the eight catalog categories as one pre-declared family and no other subset; every decision weighs all environments.
 12. **Branch and commit discipline.** Work only in the single current working tree so the user can skim it live in VS Code. Never commit unpromoted experiments, and never commit directly to `main`. Immediately after every full 32-seed `./fleet` promotion + `./fleet radar`, create a new feature branch if currently on `main`, then commit the promoted wave cleanly.
 13. **Reuse the recorded best and matching baselines.** A promotion compares against the recorded best; a try compares against the champion try and the best's first-seed lanes, reading the best's baselines at those lanes; a tie-break runs the champion try's saved binary on the tie-break seeds once and reuses that run. Never launch a fresh reference, source-machine run or baseline merely for comparison. If a candidate cannot match the keeper’s required source/schedule, report the mismatch rather than manufacture a new reference. Candidate runs still use `./fleet.py`. Never re-record matching `random` and `ppo` baselines. They are the yardstick: recorded once for a given environment, seed, horizon, and lane schedule, then reused by every science run on that schedule. Do not re-record them as part of a science run — reuse is the point of a baseline. Record only when no complete matching baseline exists, and a baseline changes only when the environment it measures changes: the harness files every baseline per environment, under that environment's seeds, the horizon, the policy's source and the digest of the environment's sources, and every run links to it. Missing or mismatched baselines fail the run.
@@ -70,8 +84,6 @@ The instrument is an interleaved paired probe: both binaries alternate `oak reco
 Every recording carries a `source/` snapshot so its binary can be rebuilt and timed against a candidate in the same moment. A recording without one cannot serve as a timing reference.
 
 A paired probe compares binaries, not sources. A cold-code edit that moved byte-identical hot functions 216 bytes measured 0.968x over three blocks, three times the margin. Before believing a speed verdict, diff the hot functions between candidate and reference with `objdump -d --disassemble-symbols=_oak_act`; identical bodies mean the verdict is layout, not code. A candidate whose binary is `cmp`-identical to the best's needs no probe and no recording. `setup.sh` aligns every function to `hw.cachelinesize`: 64-byte alignment slowed Pendulum-slip 43%. Absolute addresses still move with every relink: linking Craftax slowed byte-identical Acrobot 5% in all six paired blocks.
-
-The per-stage falsification evidence log (SPS program) lives in git history: `git log --all -- docs/roadmap.md`. It describes the deleted GPU engine; its absolute numbers do not transfer, but its measurement law does.
 
 ## Citations (arXiv; fetch on demand)
 
