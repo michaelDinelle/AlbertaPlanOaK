@@ -1,5 +1,6 @@
 #ifndef OAK_GEOMETRY_H
 #define OAK_GEOMETRY_H
+#include <float.h>
 #include "env.h"
 
 #define OAK_CAPACITY 64u
@@ -7,13 +8,13 @@
 _Static_assert(OAK_CAPACITY % 4u == 0u, "");
 
 #define OAK_TAP_LEVELS 7u
-#define OAK_TRACE_LEVELS_OF(obs) ((OAK_CAPACITY / (obs)) >= (1u + OAK_TAP_LEVELS) ? OAK_TAP_LEVELS : 3u)
+#define OAK_TRACE_LEVELS_OF(obs) ((OAK_CAPACITY / (obs)) >= (1u + OAK_TAP_LEVELS) ? OAK_TAP_LEVELS : 2u)
 #define OAK_ACTION_PARAMS (2u * OAK_ENV_ACT_MAX)
 #define OAK_POLICY_MAX OAK_ENV_ACT_MAX
 #define OAK_OBSERVATION_LIMIT OAK_ENV_OBS_MAX
 #define OAK_UNITS ((OAK_CAPACITY * 5u) / 8u)
-#define OAK_FANIN_MIN 16u
-#define OAK_FANIN 32u
+#define OAK_FANIN_MIN (OAK_CAPACITY / 4u)
+#define OAK_FANIN (OAK_CAPACITY / 2u)
 #define OAK_UNIT_GROUPS 3u
 _Static_assert(OAK_FANIN % 4u == 0u, "");
 _Static_assert(OAK_FANIN_MIN % 4u == 0u, "");
@@ -29,7 +30,7 @@ _Static_assert(OAK_UNITS % 8u == 0u, "");
 _Static_assert(OAK_INPUTS(1u, 1u) >= OAK_FANIN_MIN, "");
 _Static_assert(OAK_INPUTS(8u, OAK_POLICY_MAX) <= OAK_INPUT_MAX && OAK_INPUTS(16u, OAK_POLICY_MAX) <= OAK_INPUT_MAX, "");
 #define OAK_FEATURE_TIMESCALE (OAK_CAPACITY * (1u + OAK_TAP_LEVELS))
-#define OAK_ELIGIBILITY_DECAY 0.5f
+#define OAK_ELIGIBILITY_DECAY (1.0f / (float)OAK_TAP_LAG(0u))
 #define OAK_DYNA_PREDS 4u
 #define OAK_DYNA_STEPS 2u
 #define OAK_DYNA_QUEUE (2u * (1u + OAK_TAP_LEVELS))
@@ -43,6 +44,7 @@ _Static_assert(OAK_TAP_LAG(OAK_TAP_LEVELS - 1u) == OAK_DELAY_LINE, "");
 #define OAK_TAPS (2u * OAK_TAP_LEVELS)
 #define OAK_CELLS (OAK_TUPLES_MAX + OAK_OBSERVATION_LIMIT + OAK_TAPS)
 #define OAK_CH_BINS 7u
+#define OAK_COARSE_BINS OAK_UNIT_GROUPS
 #define OAK_CH_CELLS (OAK_OBSERVATION_LIMIT * OAK_CH_BINS)
 #define OAK_CELL_STRIDE 8u
 #define OAK_HEADS 3u
@@ -60,6 +62,16 @@ _Static_assert(OAK_EXACT_BITS <= 16u, "");
 #define OAK_BLOCK OAK_FEATURE_TIMESCALE
 _Static_assert(OAK_CELL_STRIDE > OAK_POLICY_MAX, "");
 #define OAK_ACTOR_ALPHA_DENOM ((float)(OAK_ACTION_PARAMS * OAK_CAPACITY))
+#define OAK_F32_GUARD_HI (FLT_MAX * (FLT_EPSILON * (float)OAK_CAPACITY))
+#define OAK_F32_GUARD_MID (FLT_MAX * (FLT_EPSILON * FLT_EPSILON * FLT_EPSILON))
+#define OAK_F32_GUARD_LO (1.0f / (FLT_EPSILON * FLT_EPSILON * (float)OAK_CAPACITY))
+#define OAK_F32_GUARD_MIN (FLT_MIN * (float)OAK_CAPACITY)
+#define OAK_F32_ULP_STEP (FLT_EPSILON * (float)OAK_CELL_STRIDE)
+#define OAK_F32_ROUND_TIGHT (1.0f + FLT_EPSILON * (float)OAK_FEATURE_TIMESCALE)
+#define OAK_F32_ROUND_WIDE (1.0f + FLT_EPSILON * (float)(OAK_FEATURE_TIMESCALE * OAK_CELL_STRIDE))
+#define OAK_F32_UNIT_TIGHT (1.0f - OAK_F32_ULP_STEP)
+#define OAK_F32_UNIT_WIDE (1.0f - FLT_EPSILON * (float)(OAK_FEATURE_TIMESCALE * OAK_CELL_STRIDE))
+#define OAK_SQRT_UB_SCALE (1.0f + 1.0f / (float)OAK_CAPACITY)
 
 typedef struct {
     uint32_t projected, inputs, features, fanIn, traceLevels, tuples;
