@@ -754,9 +754,9 @@ static __attribute__((noinline, cold)) void perceiveSlow(
         for (uint32_t o = 0u; o < bulk; o += 4u) oak_store4(standardized + o, oak_load4(x + o));
         oak_store4(standardized + bulk, tailStd);
     } else {
-        float4 vInvAge = splat4(inverseAge), vFloorRate = splat4(floorRate), vMetaRate = splat4(g.metaRate);
-        float4 vOneMinusDecay = splat4(1.0f - g.trackingRate), vAlphaFloor = splat4(g.trackingRate * g.trackingRate), vAlphaCeil = splat4(sqrtf(g.ridgeFloor * g.hiddenRate)), vRidgeFloor = splat4(g.ridgeFloor);
-        standardizeSlow(a, obs, standardized, x, bulk, vInvAge, vFloorRate, vMetaRate, vOneMinusDecay, vAlphaFloor, vAlphaCeil, vRidgeFloor, &allObsFin, &stAcc, &stMax);
+        float4 vInvAge = splat4(inverseAge), vFloorRate = splat4(floorRate), vChMetaRate = splat4(g.trackingRate);
+        float4 vOneMinusDecay = splat4(1.0f - g.trackingRate), vAlphaFloor = splat4(g.trackingRate * g.trackingRate), vAlphaCeil = splat4(g.ridgeFloor), vRidgeFloor = splat4(g.ridgeFloor);
+        standardizeSlow(a, obs, standardized, x, bulk, vInvAge, vFloorRate, vChMetaRate, vOneMinusDecay, vAlphaFloor, vAlphaCeil, vRidgeFloor, &allObsFin, &stAcc, &stMax);
         oak_store4(standardized + bulk, tailStd);
         for (uint32_t o = bulk; o < obsN; o++) {
             if (!isfinite(obs[o])) allObsFin = 0;
@@ -778,8 +778,8 @@ static __attribute__((noinline, no_stack_protector)) void perceive(OakAgent *a, 
     float floorRate = a->invStep;
     float *x = features(a, a->fSlot);
     float momentRate = fmaxf(a->invStep, g.trackingRate), settleRate = a->invStep;
-    float4 vInvAge = splat4(inverseAge), vFloorRate = splat4(floorRate), vMetaRate = splat4(g.metaRate);
-    float4 vOneMinusDecay = splat4(1.0f - g.trackingRate), vAlphaFloor = splat4(g.trackingRate * g.trackingRate), vAlphaCeil = splat4(sqrtf(g.ridgeFloor * g.hiddenRate)), vRidgeFloor = splat4(g.ridgeFloor);
+    float4 vInvAge = splat4(inverseAge), vFloorRate = splat4(floorRate), vMetaRate = splat4(g.metaRate), vChMetaRate = splat4(g.trackingRate);
+    float4 vOneMinusDecay = splat4(1.0f - g.trackingRate), vAlphaFloor = splat4(g.trackingRate * g.trackingRate), vAlphaCeil = splat4(g.ridgeFloor), vRidgeFloor = splat4(g.ridgeFloor);
     float4 vZero = splat4(0.0f), vOne = splat4(1.0f), vHalf = splat4(0.5f);
     uint32_t bulk = obsN & ~3u, rest = obsN - bulk;
     float4 tail = rest == 0u ? (float4){ a->reward, 0.0f, 0.0f, 0.0f } : rest == 1u ? (float4){ obs[bulk], a->reward, 0.0f, 0.0f } : rest == 2u ? (float4){ obs[bulk], obs[bulk + 1u], a->reward, 0.0f } : (float4){ obs[bulk], obs[bulk + 1u], obs[bulk + 2u], a->reward };
@@ -812,8 +812,8 @@ static __attribute__((noinline, no_stack_protector)) void perceive(OakAgent *a, 
             float4 sig0 = vx0 - m0, mg0 = sig0 * t0, sig1 = vx1 - m1, mg1 = sig1 * t1;
             float4 ge0 = __builtin_elementwise_fma(vInvAge, __builtin_elementwise_fma(mg0, mg0, -e0), e0);
             float4 ge1 = __builtin_elementwise_fma(vInvAge, __builtin_elementwise_fma(mg1, mg1, -e1), e1);
-            float4 db0 = vMetaRate * mg0 * (float4)vrsqrteq_f32((float32x4_t)(__builtin_elementwise_max(ge0, vZero) + vInvAge));
-            float4 db1 = vMetaRate * mg1 * (float4)vrsqrteq_f32((float32x4_t)(__builtin_elementwise_max(ge1, vZero) + vInvAge));
+            float4 db0 = vChMetaRate * mg0 * (float4)vrsqrteq_f32((float32x4_t)(__builtin_elementwise_max(ge0, vZero) + vInvAge));
+            float4 db1 = vChMetaRate * mg1 * (float4)vrsqrteq_f32((float32x4_t)(__builtin_elementwise_max(ge1, vZero) + vInvAge));
             float4 na0 = __builtin_elementwise_min(__builtin_elementwise_max(a0 * __builtin_elementwise_fma(db0, __builtin_elementwise_fma(db0, vHalf, vOne), vOne), vAlphaFloor), vAlphaCeil);
             float4 na1 = __builtin_elementwise_min(__builtin_elementwise_max(a1 * __builtin_elementwise_fma(db1, __builtin_elementwise_fma(db1, vHalf, vOne), vOne), vAlphaFloor), vAlphaCeil);
             float4 nh0 = __builtin_elementwise_fma(vOneMinusDecay * (vOne - a0), t0, a0 * sig0);
@@ -835,7 +835,7 @@ static __attribute__((noinline, no_stack_protector)) void perceive(OakAgent *a, 
             float4 trace = oak_load4(cs->t), energy = oak_load4(cs->e);
             float4 sig = vx - mean, mg = sig * trace;
             float4 ge = __builtin_elementwise_fma(vInvAge, __builtin_elementwise_fma(mg, mg, -energy), energy);
-            float4 db = vMetaRate * mg * (float4)vrsqrteq_f32((float32x4_t)(__builtin_elementwise_max(ge, vZero) + vInvAge));
+            float4 db = vChMetaRate * mg * (float4)vrsqrteq_f32((float32x4_t)(__builtin_elementwise_max(ge, vZero) + vInvAge));
             float4 na = __builtin_elementwise_min(__builtin_elementwise_max(alpha * __builtin_elementwise_fma(db, __builtin_elementwise_fma(db, vHalf, vOne), vOne), vAlphaFloor), vAlphaCeil);
             float4 nh = __builtin_elementwise_fma(vOneMinusDecay * (vOne - alpha), trace, alpha * sig);
             float4 rate = __builtin_elementwise_max(vFloorRate, na);
@@ -3085,7 +3085,7 @@ void oak_init(uint32_t *state, uint32_t lane, uint32_t env, uint32_t seed, const
     a->initSign = ((hash >> 16u) & 1u) == 0u ? 1.0f : -1.0f;
     initPolicyHead(a, a->policy);
     for (uint32_t h = 0u; h < OAK_HEADS; h++) a->polBound[h] = 1.0f;
-    for (uint32_t o = 0u; o < (obsN >> 2u); o++) oak_store4(a->chStat[o].a, splat4(g.ridgeFloor));
+    for (uint32_t o = 0u; o < (obsN >> 2u); o++) oak_store4(a->chStat[o].a, splat4(g.trackingRate));
     a->tailAlpha = splat4(g.ridgeFloor);
     a->exactHit = 0.0f;
     for (uint32_t grp = 0u; grp < 4u; grp++) a->valGrpAlpha[grp] = g.ridgeFloor;
