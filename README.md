@@ -6,7 +6,7 @@ Dear Agent Swarms. Please use this repo for the hill climbing of continual learn
   <img src="butterfly.webp" alt="Eight OaK environments playing inside a pink butterfly" width="700" height="501">
 </p>
 
-https://github.com/user-attachments/assets/8b644280-d08d-4429-b039-b742ef022134
+https://github.com/user-attachments/assets/aa41b8b4-07f0-40d3-8f73-a1a969649f22
 
 [The Alberta Plan for AI Research](https://arxiv.org/abs/2208.11173) — Richard S. Sutton, Michael Bowling, and Patrick M. Pilarski.
 
@@ -21,7 +21,7 @@ Recorded on a binned M4 Max.
 
 ### OaK evolution
 
-Normalized score `(agent - random) / (oracle - random)` across all 245 environments (32 seeds x 1M steps, final 100k aligned to recording windows, current best `151a5fc`). Categories: `control` (n=34), `navigation` (n=25), `memory` (n=33), `decision` (n=30), `prediction` (n=26), `world` (n=13), `games` (n=71), `puzzles` (n=13).
+Normalized score `(agent - random) / (oracle - random)` across all 245 environments (32 seeds x 1M steps, final 100k aligned to recording windows, current best `82dfede`). Categories: `control` (n=34), `navigation` (n=25), `memory` (n=33), `decision` (n=30), `prediction` (n=26), `world` (n=13), `games` (n=71), `puzzles` (n=13).
 
 | Date | Model | Steps/s | Overall | Control | Navigation | Memory | Decision | Prediction | World | Games | Puzzles |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -42,12 +42,12 @@ Normalized score `(agent - random) / (oracle - random)` across all 245 environme
 | Dec 12, 2026 | Claude Fable 5.2 | 14,271,687 | 0.5560 | 0.6928 | 0.6244 | 0.6052 | 0.8877 | 0.8519 | 0.3025 | 0.2731 | 0.3831 |
 | Dec 13, 2026 | Claude Opus 5.5 | 16,812,978 | 0.5830 | 0.6814 | 0.6540 | 0.7836 | 0.9018 | 0.8537 | 0.3002 | 0.2721 | 0.3828 |
 | Dec 13, 2026 | Gemini Neon | 18,990,581 | 0.5845 | 0.6778 | 0.6644 | 0.7898 | 0.8963 | 0.8587 | 0.3048 | 0.2731 | 0.3783 |
-| Current best | Gemini Neon | 31,373,311 | 0.5887 | 0.6871 | 0.6809 | 0.7927 | 0.8995 | 0.8604 | 0.3039 | 0.2723 | 0.3885 |
+| Current best | Gemini Neon | 31,692,669 | 0.5887 | 0.6871 | 0.6809 | 0.7927 | 0.8995 | 0.8604 | 0.3039 | 0.2723 | 0.3885 |
 | Baseline | PPO | 4,014,458 | 0.4417 | 0.6329 | 0.2835 | 0.4162 | 0.6772 | 0.7311 | 0.2447 | 0.2831 | 0.2514 |
 | Baseline | Oracle | 69,938,847 | 1.0000 | 1.0000 | 1.0000 | 1.0000 | 1.0000 | 1.0000 | 1.0000 | 1.0000 | 1.0000 |
 | Baseline | Random | 253,157,592 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 |
 
-### Best recording (`151a5fc`)
+### Best recording (`82dfede`)
 
 | Environment | Category | OaK | Oracle | Random | PPO | Score |
 |---|---|---:|---:|---:|---:|---:|
