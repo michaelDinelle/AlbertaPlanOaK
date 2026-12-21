@@ -1,5 +1,6 @@
 import type * as THREE from 'three/webgpu';
 import type { EnvDescriptor } from '../data/envs';
+import type { TextFrame } from '../data/textInference';
 import type { EnvFrame, EnvGeometry, EventStream, SimEvent } from '@sim/types';
 import type { DesignTokens, Palette, PaletteName } from './tokens';
 
@@ -32,6 +33,7 @@ export interface FrameUpdate {
   prev: FrameState | null;
   events: readonly SceneEvent[];
   eventLog: EventStream;
+  text?: TextFrame;
   dtReal: number;
   scrubbed: boolean;
   position: number;
@@ -77,6 +79,7 @@ export interface SceneModule {
   init(ctx: SceneContext): Promise<void>;
   update(frame: FrameUpdate): void;
   resize(size: SceneSize): void;
+  clearReplay?(sameSeed: boolean): void;
   resetCamera(): void;
   setDebug(on: boolean): void;
   dispose(): void;

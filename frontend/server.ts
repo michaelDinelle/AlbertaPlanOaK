@@ -1,17 +1,18 @@
+import { createHash } from 'node:crypto';
 import { watch } from 'node:fs';
-import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { mkdir, readFile, readdir, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
 import index from './index.html';
 import wgsl from './wgsl';
-import type { EnvDescriptor } from './src/data/envs';
-import { ENGINE_FILES, HEALTH_ALIVE, JUDGE_FILE, RECORDED_ENGINE, packSummary, type Baselines, type Meta, type Policy, type RunIndexEntry } from './src/data/layout';
+import { textSocket, type TextSession } from './textServer';
+import { needsSharedTable, type EnvDescriptor } from './src/data/envs';
+import { POLICIES, ENGINE_FILES, HEALTH_ALIVE, JUDGE_FILE, RECORDED_ENGINE, packSummary, type Baselines, type Meta, type RunIndexEntry } from './src/data/layout';
 
 const REPO = resolve(import.meta.dir, '..');
 const BENCH = join(REPO, '.oak-benchmarks');
 const PUBLIC = resolve(import.meta.dir, 'public');
 const BEST = join(REPO, 'best');
 const BUNDLER_BUILD = resolve(import.meta.dir, 'native', 'build.sh');
-const POLICY_INDEX: Record<Policy, number> = { oak: 0, ppo: 1, random: 2, oracle: 3 };
 const FOOTER_MAGIC = 0x544f4f46;
 
 class HttpError extends Error {
@@ -271,7 +272,8 @@ function startStreamJob(root: string, lane: number, m: Meta, prio: 0 | 1, epoch:
       await mkdir(dir, { recursive: true });
       if (job.aborted) return;
       const expectedHex = hashes[lane]!.toString(16).padStart(16, '0');
-      const reqLine = `${prio} STREAM ${envId} ${POLICY_INDEX[m.policy]} ${seed} ${m.steps} ${diskPath} ${expectedHex}\n`;
+      if (!POLICIES.includes(m.policy)) throw new HttpError(400, 'Unknown policy');
+      const reqLine = `${prio} STREAM ${envId} ${POLICIES.indexOf(m.policy)} ${seed} ${m.steps} ${diskPath} ${expectedHex}\n`;
 
       const sock = await Bun.connect({
         unix: sockPath,
@@ -390,6 +392,7 @@ async function bundleResponse(root: string, lane: number): Promise<Response> {
   const m = await cachedMeta(root);
   if (!m) throw new HttpError(404, 'Unknown recording');
   if (!Number.isInteger(lane) || lane < 0 || lane >= m.batch) throw new HttpError(404, `Invalid lane ${lane}`);
+  if (laneDescriptor(m, lane).envId === 'Text') throw new HttpError(400, 'Text requires a native stream');
   const key = `${root}:${lane}`;
   const ram = getRamBundle(key);
   if (ram) {
@@ -420,7 +423,7 @@ async function bundleResponse(root: string, lane: number): Promise<Response> {
 async function prewarmLane(root: string, lane: number, epoch: number): Promise<void> {
   if (epoch < prewarmEpoch) return;
   const m = await cachedMeta(root);
-  if (!m || !Number.isInteger(lane) || lane < 0 || lane >= m.batch) return;
+  if (!m || !Number.isInteger(lane) || lane < 0 || lane >= m.batch || laneDescriptor(m, lane).envId === 'Text') return;
   const key = `${root}:${lane}`;
   if (bundleRamCache.has(key) || activeStreams.has(key)) return;
   if (await present(join(root, 'bundles', `${lane}.oakb`))) return;
@@ -428,18 +431,20 @@ async function prewarmLane(root: string, lane: number, epoch: number): Promise<v
   startStreamJob(root, lane, m, 1, epoch);
 }
 
-let sharedCache: { binary: string; data: Promise<Uint8Array<ArrayBuffer>> } | null = null;
-async function sharedPayload(): Promise<Uint8Array<ArrayBuffer>> {
-  const root = await runRoot(await bestId());
+const sharing = new Map<string, Promise<Uint8Array<ArrayBuffer>>>();
+async function sharedPayload(id: string, envId: string): Promise<Uint8Array<ArrayBuffer>> {
+  if (!needsSharedTable(envId) || !/^[\w-]+$/.test(envId)) throw new HttpError(400, 'Invalid shared table');
+  const root = await runRoot(id);
   const binary = await bundlerBinary(root);
-  if (sharedCache?.binary === binary) return sharedCache.data;
+  const diskPath = join(dirname(binary), `shared-${envId}.bin.gz`);
+  const hit = sharing.get(diskPath);
+  if (hit) return hit;
   const p = (async (): Promise<Uint8Array<ArrayBuffer>> => {
-    const diskPath = join(dirname(binary), 'shared.bin.gz');
     if (await present(diskPath)) {
       const b = await readFile(diskPath);
       return new Uint8Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)) as Uint8Array<ArrayBuffer>;
     }
-    const rawTmp = join(dirname(binary), `.shared.${process.pid}.${Date.now()}.bin`);
+    const rawTmp = `${diskPath}.${process.pid}.raw`;
     try {
       const sockPath = await getBundlerSock(root);
       const reply = await new Promise<string>((resolvePromise, rejectPromise) => {
@@ -447,7 +452,7 @@ async function sharedPayload(): Promise<Uint8Array<ArrayBuffer>> {
         void Bun.connect({
           unix: sockPath,
           socket: {
-            open(s) { s.write(`0 SHARED ${rawTmp}\n`); },
+            open(s) { s.write(`0 SHARED ${envId} ${rawTmp}\n`); },
             data(_s, d) { text += new TextDecoder().decode(d); },
             close() { resolvePromise(text.trim()); },
             error(_s, err) { rejectPromise(err); },
@@ -465,9 +470,34 @@ async function sharedPayload(): Promise<Uint8Array<ArrayBuffer>> {
       await unlink(rawTmp).catch(() => {});
     }
   })();
-  sharedCache = { binary, data: p };
-  p.catch(() => { if (sharedCache?.data === p) sharedCache = null; });
-  return p;
+  sharing.set(diskPath, p);
+  try { return await p; } finally { sharing.delete(diskPath); }
+}
+
+async function textRecordings(root: string, selected: Meta) {
+  const block = selected.envSchedule.find(env => env.envId === 'Text');
+  if (!block || !selected.finishedAt || selected.timingOnly || selected.policy !== 'oak' ||
+      !await present(join(root, 'text-replay.json'))) return null;
+  const [manifest, report] = await Promise.all([
+    readFile(join(root, JUDGE_FILE), 'utf8'), readFile(join(root, 'text-replay.json'), 'utf8'),
+  ]);
+  const links: Baselines = JSON.parse(manifest);
+  const replay = JSON.parse(report);
+  if (replay.recording !== basename(root) || replay.bytes !== selected.steps * (block.seedEnd + 1 - block.seedStart) ||
+      replay.generatedBytesPerPeer !== replay.bytes || !Array.isArray(replay.policies) || replay.policies.length !== POLICIES.length ||
+      !Number.isSafeInteger(replay.transitionsPerByte) || replay.transitionsPerByte <= 0) return null;
+  const ids = new Map<Meta['policy'], string>();
+  for (const policy of POLICIES) {
+    const id = policy === 'oak' ? basename(root) : links[policy]?.Text;
+    const rows = replay.policies.filter((row: { policy: string }) => row.policy === policy);
+    if (!id || rows.length !== 1 || rows[0].recording !== id || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) return null;
+    ids.set(policy, id);
+  }
+  if (new Set(ids.values()).size !== POLICIES.length) return null;
+  const files = [RECORDED_ENGINE, 'text-state/proof.json', 'text-playback.json'];
+  const ready = await Promise.all([...ids.values()].flatMap(id => files.map(file => present(join(BENCH, id, file)))));
+  if (!ready.every(Boolean)) return null;
+  return { block, ids, transitionsPerByte: replay.transitionsPerByte as number };
 }
 
 async function runs(): Promise<RunIndexEntry[]> {
@@ -476,7 +506,8 @@ async function runs(): Promise<RunIndexEntry[]> {
     const id = directory.name;
     const m = await cachedMeta(join(BENCH, id));
     if (!m || m.policy !== 'oak' || m.steps !== horizon || m.timingOnly) return null;
-    return { id, envIds: m.envSchedule.map(e => e.envId), steps: m.steps, startedAt: m.startedAt, inFlight: m.finishedAt === undefined, policy: m.policy, role: id === best ? 'best' : null } satisfies RunIndexEntry;
+    const textReady = Boolean(await textRecordings(join(BENCH, id), m));
+    return { id, textReady, envIds: m.envSchedule.map(e => e.envId), steps: m.steps, startedAt: m.startedAt, inFlight: m.finishedAt === undefined, policy: m.policy, role: id === best ? 'best' : null } satisfies RunIndexEntry;
   }));
   return entries.filter((entry): entry is NonNullable<typeof entry> => entry !== null).sort((a, b) => b.startedAt.localeCompare(a.startedAt) || b.id.localeCompare(a.id));
 }
@@ -548,9 +579,9 @@ async function summaryPayload(root: string): Promise<EncodedPayload> {
     }
     const links = JSON.parse(baselineText) as Baselines;
     if (m.policy === 'oak') {
-      for (const policy of ['random', 'ppo', 'oracle'] as const) {
-        for (const { envId } of m.envSchedule) {
-          if (!links[policy]?.[envId]) throw new HttpError(500, `Missing ${policy} baseline for ${envId}`);
+      for (const { envId } of m.envSchedule) {
+        for (const policy of POLICIES) {
+          if (policy !== 'oak' && !links[policy]?.[envId]) throw new HttpError(500, `Missing ${policy} baseline for ${envId}`);
         }
       }
     }
@@ -658,7 +689,6 @@ watch(resolve(import.meta.dir, 'src'), { recursive: true }, () => {
   void stale.then(files => { previousWorkers = files; }, () => {});
 });
 await workerFile('tape.worker.js');
-void sharedPayload().catch(() => {});
 
 async function warmStartup(): Promise<void> {
   const best = await bestId();
@@ -704,18 +734,93 @@ async function publicFile(req: Request, cacheControl = 'public, max-age=86400'):
   return new Response(file, { headers: { 'Cache-Control': cacheControl } });
 }
 
+async function textEvidence(root: string, policy: Meta['policy'], seed: number, steps: number) {
+  const [sources, proof, playback] = await Promise.all([
+    readFile(join(root, 'sources.json'), 'utf8'),
+    readFile(join(root, 'text-state', 'proof.json'), 'utf8'),
+    readFile(join(root, 'text-playback.json'), 'utf8'),
+  ]);
+  const identity = JSON.parse(sources);
+  const digest = identity.envs.Text;
+  const data = JSON.parse(proof);
+  const checked = JSON.parse(playback);
+  if (checked.proofSHA256 !== createHash('sha256').update(proof).digest('hex') || checked.seeds !== data.audit.lanes) {
+    throw new HttpError(400, 'Text playback evidence disagrees with the recording');
+  }
+  const { transitionsPerByte, streams, lanes, bytesPerLane, withheldOutcomesPerLane } = data.audit;
+  const feedback = steps * transitionsPerByte;
+  if (!Number.isSafeInteger(transitionsPerByte) || transitionsPerByte <= 0 || !Number.isSafeInteger(feedback) ||
+      !Number.isSafeInteger(withheldOutcomesPerLane) || withheldOutcomesPerLane <= 0 ||
+      bytesPerLane !== steps || !Array.isArray(streams) || streams.length !== lanes ||
+      streams.some(row => row.sourceFeedback !== feedback || row.generatedFeedback !== feedback ||
+        row.drawChecks !== feedback || row.outcomeChecks !== withheldOutcomesPerLane)) {
+    throw new HttpError(400, 'Incomplete Text feedback, draw or outcome evidence');
+  }
+  const lane = streams.find((row: { seed: number }) => row.seed === seed);
+  if (identity.policy !== policy || identity.policyDigest !== data.policyDigest ||
+      data.policy !== policy || data.recording !== basename(root) || !digest || data.textDigest !== digest || !lane?.visibleSHA256) {
+    throw new HttpError(400, 'Invalid Text proof');
+  }
+  return { digest, transitionsPerByte, source: lane.visibleSHA256, hash: lane.rewardHash, binary: data.recordedBinarySHA256 };
+}
+
+async function textSession(id: string, query: URLSearchParams): Promise<TextSession> {
+  const policy = POLICIES.find(p => p === query.get('policy'));
+  const seed = Number(query.get('seed'));
+  if (!policy || !query.has('seed') || !Number.isSafeInteger(seed)) throw new HttpError(400, 'Invalid Text selection');
+  const root = await runRoot(id);
+  const selected = await cachedMeta(root);
+  if (!selected) throw new HttpError(404, 'Unknown recording');
+  const replay = await textRecordings(root, selected);
+  const recording = replay?.ids.get(policy);
+  if (!replay || !recording) throw new HttpError(409, 'Incomplete Text replay evidence');
+  const { block } = replay;
+  if (seed < block.seedStart || seed > block.seedEnd) throw new HttpError(400, 'Unknown Text seed');
+  const policyRoot = await runRoot(recording);
+  const binary = join(policyRoot, RECORDED_ENGINE);
+  if (await realpath(root) !== root || await realpath(policyRoot) !== policyRoot || await realpath(binary) !== binary) {
+    throw new HttpError(400, 'Invalid Text recording path');
+  }
+  const primary = textEvidence(root, selected.policy, seed, selected.steps);
+  const evidence = policyRoot === root ? primary : textEvidence(policyRoot, policy, seed, selected.steps);
+  const [m, hashes, expected, measured, executable] = await Promise.all([
+    cachedMeta(policyRoot), cachedHashes(policyRoot), primary, evidence, readFile(binary),
+  ]);
+  const schedule = m?.envSchedule.find(row => row.envId === 'Text');
+  const lane = m?.seeds.indexOf(seed) ?? -1;
+  const selectedLane = selected.seeds.indexOf(seed);
+  if (!m?.finishedAt || m.timingOnly || m.policy !== policy || m.steps !== selected.steps ||
+      !schedule || block.seedStart !== schedule.seedStart || block.seedEnd !== schedule.seedEnd ||
+      measured.binary !== createHash('sha256').update(executable).digest('hex') || !block.actions || block.actions !== schedule.actions || block.obs !== schedule.obs || block.box !== schedule.box ||
+      expected.transitionsPerByte !== measured.transitionsPerByte || replay.transitionsPerByte !== measured.transitionsPerByte ||
+      selectedLane < 0 || lane < 0 || laneDescriptor(selected, selectedLane).envId !== 'Text' || laneDescriptor(m, lane).envId !== 'Text' ||
+      hashes.length !== m.batch || measured.digest !== expected.digest || measured.source !== expected.source ||
+      measured.hash !== hashes[lane]!.toString(16).padStart(16, '0')) {
+    throw new HttpError(400, 'Text recording does not match this selection');
+  }
+  return { cwd: REPO, policyRoot, policy, seed, recording, steps: m.steps, transitionsPerByte: measured.transitionsPerByte,
+    textDigest: measured.digest, rewardHash: measured.hash };
+}
+
 const server = Bun.serve({
+  websocket: textSocket,
   port: Number(process.env.PORT ?? 3000),
   development: { hmr: true, console: true },
   idleTimeout: 0,
   routes: {
     '/': index,
-    '/api/catalog': async () => Response.json((await recordedEngine(join(BENCH, await bestId()))).catalog),
+    '/api/catalog': async req => Response.json((await recordedEngine(await runRoot(new URL(req.url).searchParams.get('run') ?? await bestId()))).catalog),
     '/api/runs': async () => Response.json(await runs()),
+    '/api/runs/:id/text': async (req, server) => {
+      const url = new URL(req.url);
+      if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || req.headers.get('origin') !== url.origin) throw new HttpError(403, 'Local Text replay only');
+      const data = await textSession(req.params.id, url.searchParams);
+      if (!server.upgrade(req, { data })) throw new HttpError(400, 'Text requires WebSocket');
+    },
     '/api/runs/:id/summary': async req => sendEncoded(req, await summaryPayload(await runRoot(req.params.id)), 'application/octet-stream', 'no-cache'),
     '/api/runs/:id/env/:envId': async req => sendEncoded(req, await envSeriesPayload(await runRoot(req.params.id), decodeURIComponent(req.params.envId)), 'application/octet-stream', 'public, max-age=3600'),
     '/api/runs/:id/replay/:lane': async req => bundleResponse(await runRoot(req.params.id), Number(req.params.lane)),
-    '/api/shared.bin': async req => sendGz(req, await sharedPayload(), 'application/octet-stream', 'no-cache'),
+    '/api/runs/:id/shared/:envId': async req => sendGz(req, await sharedPayload(req.params.id, req.params.envId), 'application/octet-stream', 'public, max-age=31536000, immutable'),
     '/api/prewarm': {
       POST: async req => {
         const body = await req.json().catch(() => null) as { epoch?: number; items?: Array<{ runId?: string; lane?: number }> } | null;

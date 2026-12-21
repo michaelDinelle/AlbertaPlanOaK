@@ -1,7 +1,7 @@
 import type { EnvDescriptor } from '../data/envs';
 import type { Policy } from '../data/layout';
 import type { TapeHeader } from '../data/replay';
-import { sceneOf } from '../scenes/table';
+import { decoderFor } from '../scenes/table';
 import { blockOf, frameOf, type Block } from '../sim/events';
 import { emptyStream, NO_EVENTS, SIM_EVENT_TYPES, type EnvDecoder, type EnvFrame, type EnvGeometry, type EventStream, type SimEvent } from '../sim/types';
 import { tickAccumulator, type Tick } from './recording';
@@ -136,7 +136,7 @@ const workerBootStamp = Date.now();
 function handlePrefetched(m: any): void {
   const env = envById.get(m.envId);
   if (!env) return;
-  const decoder = sceneOf(env).decoder;
+  const decoder = decoderFor(env);
   const header: TapeHeader = {
     descriptor: { environment: env, seed: m.seed, horizon: m.horizon, policy: m.policy, lane: m.lane, controls: m.controls },
     offset: 0,
@@ -219,7 +219,7 @@ export function requestInitGeometry(environment: EnvDescriptor, seed: number, ho
         resolve(null);
         return;
       }
-      const decoder = sceneOf(environment).decoder;
+      const decoder = decoderFor(environment);
       const header: TapeHeader = {
         descriptor: { environment, seed, horizon, policy: 'oak', lane: 0, controls: res.controls },
         offset: 0,
@@ -341,7 +341,7 @@ export function openTape(
   const opId = nextOpId++;
   const key = bundleKey(runId, environment.envId, policy, seed, horizon, hash);
   const iKey = initKey(environment.envId, seed, horizon);
-  const decoder = sceneOf(environment).decoder;
+  const decoder = decoderFor(environment);
 
   let header: TapeHeader | null = null;
   let initial: EnvFrame | null = null;

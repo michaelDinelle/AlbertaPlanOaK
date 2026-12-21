@@ -1,11 +1,11 @@
 import { useMemo } from 'react';
 import { baselineId } from '../app';
-import type { Policy } from '../data/layout';
+import { POLICIES, type Policy } from '../data/layout';
 import { deliveredRate, envLanes, runEnvs } from '../derive';
 import { formatPercent, formatRate } from '../format';
 import { recordedEnvironments, configurationName } from '../data/envs';
 import { selectEnv, store } from '../store';
-import { POLICY_NAMES, POLICY_ORDER, POLICY_TOKENS } from './charts';
+import { POLICY_NAMES, POLICY_TOKENS } from './charts';
 
 const WINS_HINT = 'mean reward per step over all seeds · wins paired per seed vs PPO, ties count half';
 
@@ -23,7 +23,7 @@ export function StandingsView() {
     };
     return runEnvs(oak.meta)
       .map((env) => {
-        const means = Object.fromEntries(POLICY_ORDER.map((policy) => {
+        const means = Object.fromEntries(POLICIES.map((policy) => {
           const values = perEnv(policy, env);
           return [policy, values === null ? null : values.reduce((sum, v) => sum + v, 0) / values.length];
         })) as Record<Policy, number | null>;
@@ -43,7 +43,7 @@ export function StandingsView() {
         <thead>
           <tr>
             <th className="w-24 pb-1 pl-2 text-left font-normal">Configuration</th>
-            {POLICY_ORDER.map((policy) => <th key={policy} className="pb-1 text-right font-normal" style={{ color: POLICY_TOKENS[policy] }}>{POLICY_NAMES[policy]}</th>)}
+            {POLICIES.map((policy) => <th key={policy} className="pb-1 text-right font-normal" style={{ color: POLICY_TOKENS[policy] }}>{POLICY_NAMES[policy]}</th>)}
             <th className="w-16 pb-1 pr-2 text-right font-normal" title={WINS_HINT}>OaK wins</th>
           </tr>
         </thead>
@@ -57,7 +57,7 @@ export function StandingsView() {
               className={`h-8 cursor-pointer ${envId === row.env ? 'bg-accent/10' : 'hover:bg-white/5'}`}
             >
               <td title={row.name} className="truncate rounded-l-md pl-2 font-mono text-xs text-ink-dim">{row.name}</td>
-              {POLICY_ORDER.map((policy) => <td key={policy} className="text-right font-mono text-xs tabular-nums">{formatRate(row.means[policy])}</td>)}
+              {POLICIES.map((policy) => <td key={policy} className="text-right font-mono text-xs tabular-nums">{formatRate(row.means[policy])}</td>)}
               <td className="rounded-r-md pr-2 text-right font-mono text-xs tabular-nums">{row.wins === null ? '—' : formatPercent(row.wins, 0)}</td>
             </tr>
           ))}

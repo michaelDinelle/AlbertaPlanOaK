@@ -5,11 +5,12 @@ import { PLOT_INSET, drawPlot, valueAt, type PlotSpec } from './plotter';
 
 const NO_MARKS = { playhead: null, cursor: null } as const;
 
-export function Plot({ label, height, spec, yLabel, playhead = false, seek }: {
+export function Plot({ label, height, spec, yLabel, xLabel = 'steps', playhead = false, seek }: {
   label: string;
   height: number;
   spec: PlotSpec;
   yLabel: string;
+  xLabel?: string;
   playhead?: boolean;
   seek?: (step: number, dragging?: boolean) => void;
 }) {
@@ -211,7 +212,7 @@ export function Plot({ label, height, spec, yLabel, playhead = false, seek }: {
           </div>
         ))}
       </div>
-      <div className="pr-1 text-right font-mono text-2xs text-ink-dim">steps</div>
+      <div className="pr-1 text-right font-mono text-2xs text-ink-dim">{xLabel}</div>
     </div>
   );
 }

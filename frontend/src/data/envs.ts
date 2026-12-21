@@ -88,3 +88,7 @@ export function configurationName(env: EnvDescriptor): string {
 export function environmentName(env: EnvDescriptor): string {
   return configurationName(env).split('-')[0]!;
 }
+
+export const isTextStream = (id: string | null): id is 'Text' => id === 'Text';
+
+export const needsSharedTable = (id: string): boolean => id.startsWith('Sokoban-') || id.startsWith('Chess-');

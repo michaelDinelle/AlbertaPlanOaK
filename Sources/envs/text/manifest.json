@@ -1,0 +1,962 @@
+{
+  "development": [
+    {
+      "edition": "h-g-wells_the-history-of-mr-polly",
+      "revision": "2d5cbad9d7e822d57a217915bf2a2ade0f5581be",
+      "title": "The History of Mr. Polly",
+      "writers": [
+        "H. G. Wells"
+      ],
+      "sha256": "a7a178a6cc2c0ac86bdb65c7b6a5b246533bcceff3a7c44cd86fa3d525a2b1ae"
+    },
+    {
+      "edition": "george-macdonald_at-the-back-of-the-north-wind",
+      "revision": "ad23fa477b1b31f57bed247a26154a54081c351f",
+      "title": "At the Back of the North Wind",
+      "writers": [
+        "George MacDonald"
+      ],
+      "sha256": "44d0046ab8a37b05cf1840c74986a097bf778fe9b76521e8c8cccf278745e2f4"
+    }
+  ],
+  "streams": [
+    {
+      "first": {
+        "edition": "erskine-childers_the-riddle-of-the-sands",
+        "revision": "73c41e4a0b2ea0db2b47fe17666a60af5fa8f451",
+        "title": "The Riddle of the Sands",
+        "writers": [
+          "Erskine Childers"
+        ],
+        "sha256": "65e0e3a5fd8ede2234d7439a395b4d30b953b9b5e6a7a303e686266edeb5c3c9"
+      },
+      "second": {
+        "edition": "william-james_the-varieties-of-religious-experience",
+        "revision": "49bc41d08ba6647cb55cc4b8a744d545d23184d5",
+        "title": "The Varieties of Religious Experience",
+        "writers": [
+          "William James"
+        ],
+        "sha256": "cbedf23b11e7b4cd3da42ed4ddabf1d0643a5e0766e2f1e273760bd12b731a78"
+      },
+      "auxiliary": {
+        "edition": "william-makepeace-thackeray_vanity-fair",
+        "revision": "c859c45e87b8f3f0d553a57ebd787d1be684104a",
+        "title": "Vanity Fair",
+        "writers": [
+          "William Makepeace Thackeray"
+        ],
+        "sha256": "986532312b4e2590d8b22b723dca548197c7f4ead5b810a4522bb84743236257"
+      }
+    },
+    {
+      "first": {
+        "edition": "e-r-eddison_the-worm-ouroboros",
+        "revision": "531aa7c0b87dc7c29bbe1912f1f39b764530e301",
+        "title": "The Worm Ouroboros",
+        "writers": [
+          "E. R. Eddison"
+        ],
+        "sha256": "4f36ba6683fceffb31b9e9b71ea11f0bbc35b2c4e168bbf58e03bb03082825cd"
+      },
+      "second": {
+        "edition": "edward-gibbon_the-history-of-the-decline-and-fall-of-the-roman-empire",
+        "revision": "6c76d9a59090fc400bacec92bf4ac862e4496a46",
+        "title": "The History of the Decline and Fall of the Roman Empire",
+        "writers": [
+          "Edward Gibbon"
+        ],
+        "sha256": "b67d20d0a6fe52d9c60bfd93a250b77bd07ecc23662364fb4983024e208b9b34"
+      },
+      "auxiliary": {
+        "edition": "anthony-trollope_the-way-we-live-now",
+        "revision": "7f901c7d229832798f5e265da0f56e130a6ba417",
+        "title": "The Way We Live Now",
+        "writers": [
+          "Anthony Trollope"
+        ],
+        "sha256": "53db15ff1c2cde4bd570c199e70a66bcce583e8db71f6baf0345ca86432bed36"
+      }
+    },
+    {
+      "first": {
+        "edition": "mary-shelley_the-last-man",
+        "revision": "473b6a347a34709014f4615d69158a9fe164224c",
+        "title": "The Last Man",
+        "writers": [
+          "Mary Shelley"
+        ],
+        "sha256": "db5662cbe99f5f5bd2efb50b453f8d6eeaa18f32bd5a342ad4c7acfde0e39d76"
+      },
+      "second": {
+        "edition": "upton-sinclair_the-jungle",
+        "revision": "24aca6516bbbf204f2b9c3d9dec977059804f5c3",
+        "title": "The Jungle",
+        "writers": [
+          "Upton Sinclair"
+        ],
+        "sha256": "d2ce5ad91654ca1ad0642cf13194679cb6b2abfe433b6b4b435cad712c2f2c39"
+      },
+      "auxiliary": {
+        "edition": "george-gissing_new-grub-street",
+        "revision": "28e8f14506293cc59f6eb35c1a58427c6dcce70d",
+        "title": "New Grub Street",
+        "writers": [
+          "George Gissing"
+        ],
+        "sha256": "96e1c97564415c54a2ff8c4577e853c2e86a6da6f0d736f0561d4ec4fda0a1e6"
+      }
+    },
+    {
+      "first": {
+        "edition": "richard-marsh_the-beetle",
+        "revision": "81e6eab3b23ffabeb3fe3022be83390500b7ba72",
+        "title": "The Beetle",
+        "writers": [
+          "Richard Marsh"
+        ],
+        "sha256": "1cae1a5887c1aa909f98fb741c25e7a9c408717f7d59d5b03363813e99d60b1f"
+      },
+      "second": {
+        "edition": "f-scott-fitzgerald_the-beautiful-and-damned",
+        "revision": "b840a19d7a881aa8496787e4d1d09d526b2391e2",
+        "title": "The Beautiful and Damned",
+        "writers": [
+          "F. Scott Fitzgerald"
+        ],
+        "sha256": "4e953a64613aa3497309e3cf1f2df4b54d36c0b25cb62a40bfef97c5bdc1a21d"
+      },
+      "auxiliary": {
+        "edition": "alexandre-dumas_the-count-of-monte-cristo_chapman-and-hall",
+        "revision": "983d003135bd3588dda6abea03a658a0270e69d2",
+        "title": "The Count of Monte Cristo",
+        "writers": [
+          "Alexandre Dumas",
+          "Chapman and Hall"
+        ],
+        "sha256": "340f36e43c5c13efac72c6c8664efad027e511daa59ff0ac307988d74fb6d3e6"
+      }
+    },
+    {
+      "first": {
+        "edition": "henry-david-thoreau_walden",
+        "revision": "73623f64b08fbb42c5c5fee2a057f3e5e8b69dfa",
+        "title": "Walden",
+        "writers": [
+          "Henry David Thoreau"
+        ],
+        "sha256": "752e4e7a26cef58120ed686b3fe216e9cd0a72b1d27be067abf3c951d0fdc0c8"
+      },
+      "second": {
+        "edition": "charles-dickens_a-tale-of-two-cities",
+        "revision": "2591bde1e3645c89e0687cea9bc30b23f491b063",
+        "title": "A Tale of Two Cities",
+        "writers": [
+          "Charles Dickens"
+        ],
+        "sha256": "f6de60a4c9dbc8a001275328b0e2c1643f51688d484c296fb76c1415600f76d7"
+      },
+      "auxiliary": {
+        "edition": "charlotte-bronte_jane-eyre",
+        "revision": "6a2cb554ef80e6fd0882dcecab4fc06ce2298526",
+        "title": "Jane Eyre",
+        "writers": [
+          "Charlotte Brontë"
+        ],
+        "sha256": "83af3a0b190a34ada23599a7b4eed631ac8c2efa8b9881bc72363f9c182c473c"
+      }
+    },
+    {
+      "first": {
+        "edition": "arthur-conan-doyle_the-white-company",
+        "revision": "4758e1db4c10bd7220fc8303f138868badeaedb0",
+        "title": "The White Company",
+        "writers": [
+          "Arthur Conan Doyle"
+        ],
+        "sha256": "e2c1f77d281c815d2cc71321f42422d9f9ecb2565923e957a48cd0ca388c67aa"
+      },
+      "second": {
+        "edition": "j-sheridan-le-fanu_uncle-silas",
+        "revision": "b48de717db345b46f93ec62d2cecc470d357f3c2",
+        "title": "Uncle Silas",
+        "writers": [
+          "J. Sheridan Le Fanu"
+        ],
+        "sha256": "5d9bde096e805c98d04a039d970ba90f1b77b3e84c9b520bdc0d12c928e5c48b"
+      },
+      "auxiliary": {
+        "edition": "william-morris_the-well-at-the-worlds-end",
+        "revision": "87796e833e3bb2134f56654eb67ca3ed5c87f61b",
+        "title": "The Well at the World’s End",
+        "writers": [
+          "William Morris"
+        ],
+        "sha256": "5fac33b4b53056ae60c7b83f515f9e693411331ba4342247cb0f4d306922e976"
+      }
+    },
+    {
+      "first": {
+        "edition": "john-buchan_greenmantle",
+        "revision": "8293f15420068e4eb5a6563d25cb615180f1c2e8",
+        "title": "Greenmantle",
+        "writers": [
+          "John Buchan"
+        ],
+        "sha256": "1de24e3080e98efd5dabe8677b1c6aeead816983a33eb3eab25bd4f645b86286"
+      },
+      "second": {
+        "edition": "adam-smith_the-wealth-of-nations",
+        "revision": "11f215305837f285cb18b7f3bd475b7a4b448652",
+        "title": "The Wealth of Nations",
+        "writers": [
+          "Adam Smith"
+        ],
+        "sha256": "93f14fb29fb559e59f4f7a13ca5de986324a480a8621ec233c8f734c5ef53e5a"
+      },
+      "auxiliary": {
+        "edition": "elizabeth-gaskell_north-and-south",
+        "revision": "4d91d2441d622d658277657e9f7ddde07597eace",
+        "title": "North and South",
+        "writers": [
+          "Elizabeth Gaskell"
+        ],
+        "sha256": "4859a3f7928e70b1a86895bc3a2783d8b766ddd9727b0ca9541653efc7abac24"
+      }
+    },
+    {
+      "first": {
+        "edition": "fanny-burney_evelina",
+        "revision": "bd31fd9e9c1121974eba4e4412ab93729f2cb412",
+        "title": "Evelina",
+        "writers": [
+          "Fanny Burney"
+        ],
+        "sha256": "9d08f4aac467435b9eeb4004216d8e348c62d3c411cae8ac8761c026d1e3fae6"
+      },
+      "second": {
+        "edition": "sinclair-lewis_main-street",
+        "revision": "bb9fee8f69c7b6b8b1ef17f56a9cc8b64fc2f28d",
+        "title": "Main Street",
+        "writers": [
+          "Sinclair Lewis"
+        ],
+        "sha256": "6fb083ed84ec56b7cfee8a3f3ce52a512e6a371e41811e5a0650fb5b344c6f17"
+      },
+      "auxiliary": {
+        "edition": "p-g-wodehouse_short-fiction",
+        "revision": "dbf8673871fb6d59169dece6aa6432f579a42812",
+        "title": "Short Fiction",
+        "writers": [
+          "P. G. Wodehouse"
+        ],
+        "sha256": "2d0f594601da5f7190ad8afdd4c3868602649f279676ceac8c1494d8fe0405aa"
+      }
+    },
+    {
+      "first": {
+        "edition": "george-du-maurier_trilby",
+        "revision": "8fc2b6fd447dcb539415fe6bdf8b28c01e859a88",
+        "title": "Trilby",
+        "writers": [
+          "George du Maurier"
+        ],
+        "sha256": "7d44b0c00560695bb1e1e336bdbb90313394cf684bb2c1450798e8af89ed2eab"
+      },
+      "second": {
+        "edition": "rafael-sabatini_scaramouche",
+        "revision": "646b51ef8259aba60927e6095612b5cd5da99670",
+        "title": "Scaramouche",
+        "writers": [
+          "Rafael Sabatini"
+        ],
+        "sha256": "9f78587884977cb32f1cd555f69c61ccd0d3fa20ae66eee5679383bae89e2b77"
+      },
+      "auxiliary": {
+        "edition": "lew-wallace_ben-hur",
+        "revision": "75b58d8508388cd0feeaa32200d3f540f0cf0e18",
+        "title": "Ben Hur",
+        "writers": [
+          "Lew Wallace"
+        ],
+        "sha256": "403837742ac310acf316a874d4cc0078cc4405b3a4ae8cf6ec91527630b1e82f"
+      }
+    },
+    {
+      "first": {
+        "edition": "sax-rohmer_the-insidious-dr-fu-manchu",
+        "revision": "0a94e691c189e6c3daee0938d97aacd1d7097574",
+        "title": "The Insidious Dr. Fu-Manchu",
+        "writers": [
+          "Sax Rohmer"
+        ],
+        "sha256": "4f89b6e9af05848b7bf4066c216fc4a284c2b2809f5c8669e7ff599cf3698172"
+      },
+      "second": {
+        "edition": "james-fenimore-cooper_the-last-of-the-mohicans",
+        "revision": "3a59bba664cfa4740a601837d49d0b3545dffca3",
+        "title": "The Last of the Mohicans",
+        "writers": [
+          "James Fenimore Cooper"
+        ],
+        "sha256": "0e20bec1ec9f8c9281c9a608be4c5132c9684aeffd4eadabecb02f22929ed071"
+      },
+      "auxiliary": {
+        "edition": "edgar-allan-poe_short-fiction",
+        "revision": "e6c92d42e9835729b12ab9ad5a822abb38c91f02",
+        "title": "Short Fiction",
+        "writers": [
+          "Edgar Allan Poe"
+        ],
+        "sha256": "7a5de34259a364ad5788b8e6a9d93ee028103fe586f4885991a07e39c23bab93"
+      }
+    },
+    {
+      "first": {
+        "edition": "richard-henry-dana-jr_two-years-before-the-mast",
+        "revision": "2a9d18eac6bafe425e018676a3e046c471240154",
+        "title": "Two Years Before the Mast",
+        "writers": [
+          "Richard Henry Dana Jr."
+        ],
+        "sha256": "c04c7319d039c6ff2a1e2c8d7dcc5460398ff0cb49ce340fd74863f5d13d28c1"
+      },
+      "second": {
+        "edition": "leo-tolstoy_war-and-peace_louise-maude_aylmer-maude",
+        "revision": "3d6df478b3f34bb376e6b65c54e9e997b47c91fa",
+        "title": "War and Peace",
+        "writers": [
+          "Leo Tolstoy",
+          "Louise Maude",
+          "Aylmer Maude"
+        ],
+        "sha256": "e970deda189be02df7773c3fa3cb80164ea9365c4db0c0e317b45f6d120d80a9"
+      },
+      "auxiliary": {
+        "edition": "honore-de-balzac_lost-illusions_ellen-marriage",
+        "revision": "6011b182ad123b0d730524aef81c64af2f535e3f",
+        "title": "Lost Illusions",
+        "writers": [
+          "Honoré de Balzac",
+          "Ellen Marriage"
+        ],
+        "sha256": "ea0563ca6cf0b190bfe3c049df5c2fe488d9aae35b3814d160095b0ce634ba72"
+      }
+    },
+    {
+      "first": {
+        "edition": "willa-cather_one-of-ours",
+        "revision": "be3043191ef46dced0f778893010c380948ad541",
+        "title": "One of Ours",
+        "writers": [
+          "Willa Cather"
+        ],
+        "sha256": "e9b9aec792d9ef1a4edd04d0705d58cd30035326a36f7bf4c7000bf9d2e592de"
+      },
+      "second": {
+        "edition": "charles-darwin_the-origin-of-species",
+        "revision": "89ee3f1a6fb4eaa9c67fc80444ec69d12e0b4716",
+        "title": "The Origin of Species",
+        "writers": [
+          "Charles Darwin"
+        ],
+        "sha256": "417b00b0a01f2e40419ff1cbbe8bd109045045b2f37e37c52b23dd8be052491f"
+      },
+      "auxiliary": {
+        "edition": "ann-radcliffe_the-mysteries-of-udolpho",
+        "revision": "19e1282b6419c769a63ac304a533d06dc9b0253e",
+        "title": "The Mysteries of Udolpho",
+        "writers": [
+          "Ann Radcliffe"
+        ],
+        "sha256": "df6f290b60fc6fdec8e79db0a97901b7e4d02333736074cd712812314d1990a7"
+      }
+    },
+    {
+      "first": {
+        "edition": "e-phillips-oppenheim_the-great-impersonation",
+        "revision": "4ed4468d89a68dc2287572c8bce3116421728f4b",
+        "title": "The Great Impersonation",
+        "writers": [
+          "E. Phillips Oppenheim"
+        ],
+        "sha256": "90ee624bd4dfb5bf2255056a7af3081d766c07a5cd3b03f0d278a5fe67db231e"
+      },
+      "second": {
+        "edition": "bram-stoker_dracula",
+        "revision": "e12bd01d16d938f8e0889e83584226fc7d42002d",
+        "title": "Dracula",
+        "writers": [
+          "Bram Stoker"
+        ],
+        "sha256": "ab3a133401b0d2c981326b3bfe2158ff3176c5355ee995baf8efc3dd7a623578"
+      },
+      "auxiliary": {
+        "edition": "arnold-bennett_the-old-wives-tale",
+        "revision": "c271dcaf9730b602b0547df56203448f87434f35",
+        "title": "The Old Wives’ Tale",
+        "writers": [
+          "Arnold Bennett"
+        ],
+        "sha256": "dabe8f1d346475df53740b46df8b897213d4bed3c2434363117e52e34b153cf2"
+      }
+    },
+    {
+      "first": {
+        "edition": "anne-bronte_the-tenant-of-wildfell-hall",
+        "revision": "a771a1e502fff3e006b804734f6b09bc457ef702",
+        "title": "The Tenant of Wildfell Hall",
+        "writers": [
+          "Anne Brontë"
+        ],
+        "sha256": "c9c76387d04664c1adcf829faab18b418f950d79db91ecef8a62b458abefcef2"
+      },
+      "second": {
+        "edition": "henry-adams_the-education-of-henry-adams",
+        "revision": "dc32a27154004a77a51b583b6d41fee1eac579e3",
+        "title": "The Education of Henry Adams",
+        "writers": [
+          "Henry Adams"
+        ],
+        "sha256": "6935c800343bba5924b9da61f310800e6cd899b6e50332b4fb14e3019cf9d79a"
+      },
+      "auxiliary": {
+        "edition": "harriet-beecher-stowe_uncle-toms-cabin",
+        "revision": "8c4a95f7c632bcec75b598bd2e7039ad7457e3ef",
+        "title": "Uncle Tom’s Cabin",
+        "writers": [
+          "Harriet Beecher Stowe"
+        ],
+        "sha256": "6912db02522c60f30688376c6367dee5c38e24a5f92307c2aa031b3547ea27f1"
+      }
+    },
+    {
+      "first": {
+        "edition": "h-rider-haggard_allan-quatermain",
+        "revision": "a4aea4aeab6d54b5176b0dd260a679a7f60aa2ac",
+        "title": "Allan Quatermain",
+        "writers": [
+          "H. Rider Haggard"
+        ],
+        "sha256": "39ecfc4e82203bb9f23f748f8000c37d9fe65f1a4d9e5e256716041de2ceba15"
+      },
+      "second": {
+        "edition": "gustave-flaubert_madame-bovary_eleanor-marx-aveling",
+        "revision": "5113ce3a84671d113ae7c92be68124656ee14149",
+        "title": "Madame Bovary",
+        "writers": [
+          "Gustave Flaubert",
+          "Eleanor Marx-Aveling"
+        ],
+        "sha256": "ed2a6e71af4da8d0d78222846a731d730e247a3028a0094e940028108277ac64"
+      },
+      "auxiliary": {
+        "edition": "wilkie-collins_the-woman-in-white",
+        "revision": "c310078fda7656e47f7e97e46836f43ba6552e9b",
+        "title": "The Woman in White",
+        "writers": [
+          "Wilkie Collins"
+        ],
+        "sha256": "1a56bea98eb2618bea6b96a8523807c00d79902050e455280d735313a483526d"
+      }
+    },
+    {
+      "first": {
+        "edition": "mary-wollstonecraft_a-vindication-of-the-rights-of-woman",
+        "revision": "987973f20be6cf2eb7e2082ee225e6c0433b9256",
+        "title": "A Vindication of the Rights of Woman",
+        "writers": [
+          "Mary Wollstonecraft"
+        ],
+        "sha256": "35b759b1a55085404ce0926cce315328c6deb94ee0f7fef826f0967f068f1732"
+      },
+      "second": {
+        "edition": "henry-george_progress-and-poverty",
+        "revision": "ee021e6a2ea77bba8a08d454224d57b5c6f1b259",
+        "title": "Progress and Poverty",
+        "writers": [
+          "Henry George"
+        ],
+        "sha256": "039006116d26ba265ae20f2afa805f823a5f7ee06096bb60eebdc6dd984484cc"
+      },
+      "auxiliary": {
+        "edition": "h-p-lovecraft_short-fiction",
+        "revision": "29caac5f99be88c28f4744d03810f98d2659906a",
+        "title": "Short Fiction",
+        "writers": [
+          "H. P. Lovecraft"
+        ],
+        "sha256": "a0628aa6675f6aed020941d54665815d26de5005016cce1b89e0a938cae1e73c"
+      }
+    },
+    {
+      "first": {
+        "edition": "e-m-forster_a-passage-to-india",
+        "revision": "b4652fa7bd83c3fc9ea1441a187e1732f810beff",
+        "title": "A Passage to India",
+        "writers": [
+          "E. M. Forster"
+        ],
+        "sha256": "1a481c17bdd04445394e502b8426540bcf3fcaabc1f274b4d9383f3a187781f3"
+      },
+      "second": {
+        "edition": "james-joyce_ulysses",
+        "revision": "b2b85187c949c1f478be9b7e2605e4bc4e8c119a",
+        "title": "Ulysses",
+        "writers": [
+          "James Joyce"
+        ],
+        "sha256": "8c4d810646b6033abedcb65dd23660c5de1f660080b8746b370bcdce9ab023d7"
+      },
+      "auxiliary": {
+        "edition": "victor-hugo_les-miserables_isabel-f-hapgood",
+        "revision": "6af850c36fca5c86ff894dff98955746a924a0b5",
+        "title": "Les Misérables",
+        "writers": [
+          "Victor Hugo",
+          "Isabel F. Hapgood"
+        ],
+        "sha256": "85039f839524cdd96230c1b778c4704b6716c25de609fd96cd64212a43651d1e"
+      }
+    },
+    {
+      "first": {
+        "edition": "kate-chopin_short-fiction",
+        "revision": "88d4ad6178d17f168a3be5fe1d1a1fcb0e00b1d9",
+        "title": "Short Fiction",
+        "writers": [
+          "Kate Chopin"
+        ],
+        "sha256": "ce48d1fa4c2da6bb075c0aea3499edbbfb6b9ae00ca04dec7a1a58a7fe2bcd1b"
+      },
+      "second": {
+        "edition": "herman-melville_moby-dick",
+        "revision": "3303b6a7dccbcb9e341819ba4cc840b38b36907f",
+        "title": "Moby Dick",
+        "writers": [
+          "Herman Melville"
+        ],
+        "sha256": "9d619dde716172c6af02ecfb1b599568e7aada33f75053092564a30b10461624"
+      },
+      "auxiliary": {
+        "edition": "robert-e-howard_short-fiction",
+        "revision": "b9b6b17e5c91c4bec740a6dc47aa4b0f743b84d0",
+        "title": "Short Fiction",
+        "writers": [
+          "Robert E. Howard"
+        ],
+        "sha256": "46777fcba0a880c6e4f530dd932b61d4abe98fa966d5ef5f4d108627a0315b2b"
+      }
+    },
+    {
+      "first": {
+        "edition": "frances-hodgson-burnett_the-secret-garden",
+        "revision": "092c49544e2120ebbd6f5f3a270bacb919285015",
+        "title": "The Secret Garden",
+        "writers": [
+          "Frances Hodgson Burnett"
+        ],
+        "sha256": "2d9e401ffb6f378e0505a33033343a1cb21cdc89935e6aa43605f66f0271d33b"
+      },
+      "second": {
+        "edition": "d-h-lawrence_sons-and-lovers",
+        "revision": "480215d71d84d4530bc4bf48408f5629c0d43261",
+        "title": "Sons and Lovers",
+        "writers": [
+          "D. H. Lawrence"
+        ],
+        "sha256": "d1b28b1f5953cb65cfd595ec67b1f49af54d584f81d97bba7cbf14084a3f9855"
+      },
+      "auxiliary": {
+        "edition": "w-somerset-maugham_of-human-bondage",
+        "revision": "36925c4c92508be6f16f1f7a231a7cfddcabe1d8",
+        "title": "Of Human Bondage",
+        "writers": [
+          "W. Somerset Maugham"
+        ],
+        "sha256": "61913af8819aafc8c9a30e75042c3a1aa6d0e497a7ff7bf259abef3d514c7c17"
+      }
+    },
+    {
+      "first": {
+        "edition": "emily-bronte_wuthering-heights",
+        "revision": "69a0452a15a67f9c0f3119efe53115adb269d738",
+        "title": "Wuthering Heights",
+        "writers": [
+          "Emily Brontë"
+        ],
+        "sha256": "47fd1133176bf33ff13e781a9bf7e96df11d925c3f218c39f17ffb8946cbf23e"
+      },
+      "second": {
+        "edition": "theodore-dreiser_sister-carrie",
+        "revision": "404ecd9ee15dd134fe638b3b3d4bdd9e5514f9d5",
+        "title": "Sister Carrie",
+        "writers": [
+          "Theodore Dreiser"
+        ],
+        "sha256": "e560e82dad7cf495605a1d418000b4da0ccb9b52b0fc90239c0db1385bc097eb"
+      },
+      "auxiliary": {
+        "edition": "emile-zola_germinal_havelock-ellis",
+        "revision": "c9323e0ac85a3766294671f163a70c491850096a",
+        "title": "Germinal",
+        "writers": [
+          "Émile Zola",
+          "Havelock Ellis"
+        ],
+        "sha256": "26cd40e8b42e4764ad15e6d48a13d15c46d236c843acf3c961a41ec9cbac105b"
+      }
+    },
+    {
+      "first": {
+        "edition": "thomas-paine_the-age-of-reason",
+        "revision": "8e36410d84ccb43873331075380e3cdef4414461",
+        "title": "The Age of Reason",
+        "writers": [
+          "Thomas Paine"
+        ],
+        "sha256": "2377dfbd3735592a5cf1052e0c1d7f0a967cdd69e68195be0afcb7bc79dea5a5"
+      },
+      "second": {
+        "edition": "lewis-carroll_sylvie-and-bruno",
+        "revision": "7ba97be3468011d1a8a1193050326084153d54f2",
+        "title": "Sylvie and Bruno",
+        "writers": [
+          "Lewis Carroll"
+        ],
+        "sha256": "25908f39839f351f7d7d75962e36f0c9b0d2f860e8aef8e6cd56d5bea0e0e8b0"
+      },
+      "auxiliary": {
+        "edition": "henry-james_the-portrait-of-a-lady",
+        "revision": "3bb099a6273d1ef9e8f6b9b607b9a0ed56b349ea",
+        "title": "The Portrait of a Lady",
+        "writers": [
+          "Henry James"
+        ],
+        "sha256": "b9add59bcee2f8f1a25cb8d77d4ddcf735cf11070bac223b564a1c43ad61a253"
+      }
+    },
+    {
+      "first": {
+        "edition": "louis-joseph-vance_the-lone-wolf",
+        "revision": "5430349bdecac03a355668de09c93517af899717",
+        "title": "The Lone Wolf",
+        "writers": [
+          "Louis Joseph Vance"
+        ],
+        "sha256": "2b01cb6de2a47d22bcd32c63df3df06b3844a41af5914cdf01ea1eba41c7c2f7"
+      },
+      "second": {
+        "edition": "jack-london_martin-eden",
+        "revision": "7056db521c5d8e12619e9d574749b7938d742467",
+        "title": "Martin Eden",
+        "writers": [
+          "Jack London"
+        ],
+        "sha256": "ddd0c8edfa0cca1f05e28f7c0bf7035b738b1ee2415ee6d2cfa7eeced68530d0"
+      },
+      "auxiliary": {
+        "edition": "fyodor-dostoevsky_the-brothers-karamazov_constance-garnett",
+        "revision": "8aceeb2135ca8eb33c5aac66cebb0b713f2310d9",
+        "title": "The Brothers Karamazov",
+        "writers": [
+          "Fyodor Dostoevsky",
+          "Constance Garnett"
+        ],
+        "sha256": "a223d70763d0d64af72d437c1ea758c0a64ec036af32fe2b7146f878ec8d5ae2"
+      }
+    },
+    {
+      "first": {
+        "edition": "jonathan-swift_gullivers-travels",
+        "revision": "be4a1b631da29fda52c10348361f8916cf623d32",
+        "title": "Gulliver’s Travels",
+        "writers": [
+          "Jonathan Swift"
+        ],
+        "sha256": "483fe137c82a05f6c0c4ef208abfd9160dae27920df299ae314d671a5cd3c5ad"
+      },
+      "second": {
+        "edition": "ralph-waldo-emerson_essays",
+        "revision": "f548b7063f2efaabd86b9f809d22f893e561aa10",
+        "title": "Essays",
+        "writers": [
+          "Ralph Waldo Emerson"
+        ],
+        "sha256": "254092cea0d615a73470c6344c3cb9faa703da2b058f924ae2166c6d03f13f40"
+      },
+      "auxiliary": {
+        "edition": "saki_short-fiction",
+        "revision": "e5cc22ba01a9e6601a80fc3f543c9047d200b6cf",
+        "title": "Short Fiction",
+        "writers": [
+          "Saki"
+        ],
+        "sha256": "6fccb3ea22504e313622603ebd78076b4e1a9159b20a8abc5e3f4a3d483ba431"
+      }
+    },
+    {
+      "first": {
+        "edition": "edith-wharton_the-house-of-mirth",
+        "revision": "47e6128bb225ea478f0c85c92e5a8984cd766aec",
+        "title": "The House of Mirth",
+        "writers": [
+          "Edith Wharton"
+        ],
+        "sha256": "59a0c35d0378c09b2358aa2580212102ab87440b446704cd5e652285ee7178c3"
+      },
+      "second": {
+        "edition": "joseph-conrad_lord-jim",
+        "revision": "9df72128e15d613b9058e0c85d0366a592c6658c",
+        "title": "Lord Jim",
+        "writers": [
+          "Joseph Conrad"
+        ],
+        "sha256": "2d88a81e3f5107770cc5796d5c9439058f75e3244be5219c1dddfebd13d61f99"
+      },
+      "auxiliary": {
+        "edition": "frank-norris_the-octopus",
+        "revision": "dcae0f1c847836a408ae61a8fa068f503d62308e",
+        "title": "The Octopus",
+        "writers": [
+          "Frank Norris"
+        ],
+        "sha256": "982d7d07e488aab4e7c96a3d1cea571f987dfc1d0b7450ae26a7120284720b50"
+      }
+    },
+    {
+      "first": {
+        "edition": "rudyard-kipling_kim",
+        "revision": "57743af30d8c8d867025779e24dd5ba5475a824b",
+        "title": "Kim",
+        "writers": [
+          "Rudyard Kipling"
+        ],
+        "sha256": "32a0b796fbde0eca7c49fba4907df0c0eb767f64eafccd04927188717cd4c34c"
+      },
+      "second": {
+        "edition": "thomas-hardy_tess-of-the-durbervilles",
+        "revision": "e18ca22e77232796dc7c693fb629dfd6d66311eb",
+        "title": "Tess of the d’Urbervilles",
+        "writers": [
+          "Thomas Hardy"
+        ],
+        "sha256": "a175c74ced1fc1ccd062b24c3d06dac811676eb85e5cc6abd241cd6f94f47ff0"
+      },
+      "auxiliary": {
+        "edition": "john-galsworthy_the-forsyte-saga",
+        "revision": "a04f9c944214335f21c1c2ad69781c2525f1499c",
+        "title": "The Forsyte Saga",
+        "writers": [
+          "John Galsworthy"
+        ],
+        "sha256": "e7f1a620c33e630af843d5420ee7bbf3390e89db72735d5d39e2b4bde1ed9b28"
+      }
+    },
+    {
+      "first": {
+        "edition": "a-merritt_the-moon-pool",
+        "revision": "60d45ba6a496985f4e1ebeef289fe3fedc6346ae",
+        "title": "The Moon Pool",
+        "writers": [
+          "A. Merritt"
+        ],
+        "sha256": "8f6970b95843e902b61665d63b88a2d288e9744d1e456a617bbb0ab1335a7b2c"
+      },
+      "second": {
+        "edition": "mark-twain_the-innocents-abroad",
+        "revision": "185c0bc2fc39b712dbff061cefed297f213bd09f",
+        "title": "The Innocents Abroad",
+        "writers": [
+          "Mark Twain"
+        ],
+        "sha256": "29d5e4cf0c08b08d482f3692937d0008613ce72970db879213438453ab43602f"
+      },
+      "auxiliary": {
+        "edition": "margaret-oliphant_miss-marjoribanks",
+        "revision": "0ff30213c1bf71f966a31c7721cdfc76dc6981a5",
+        "title": "Miss Marjoribanks",
+        "writers": [
+          "Margaret Oliphant"
+        ],
+        "sha256": "4b213977f8310603fc891130305cc83fdbaff274e91814c0690c36ad13dd327e"
+      }
+    },
+    {
+      "first": {
+        "edition": "zane-grey_riders-of-the-purple-sage",
+        "revision": "49da515171eaf3ccaf0386d75bf661e54e27fc9d",
+        "title": "Riders of the Purple Sage",
+        "writers": [
+          "Zane Grey"
+        ],
+        "sha256": "8876f89e1a4970e4a57c42d26e7ee559fe51dc11a7b87780596210cdd2d012ab"
+      },
+      "second": {
+        "edition": "thomas-hobbes_leviathan",
+        "revision": "5fdabd041af5e0d4b8e2cb20184658367738fe7f",
+        "title": "Leviathan",
+        "writers": [
+          "Thomas Hobbes"
+        ],
+        "sha256": "71f2da3f2e77cf52546371f6e25076dec6e0b2ab5481e8c050d8ee10f32674c7"
+      },
+      "auxiliary": {
+        "edition": "r-d-blackmore_lorna-doone",
+        "revision": "cb69649e65aa5aeac168b350f1cfdc955e85ec8f",
+        "title": "Lorna Doone",
+        "writers": [
+          "R. D. Blackmore"
+        ],
+        "sha256": "72d5da8c41bd2338fd2c2b531536aca4eeda8f8f20057ec3e8e11f76ffcc0005"
+      }
+    },
+    {
+      "first": {
+        "edition": "a-e-w-mason_the-four-feathers",
+        "revision": "e9e548237e10d1c813e61380670df959c91c23dd",
+        "title": "The Four Feathers",
+        "writers": [
+          "A. E. W. Mason"
+        ],
+        "sha256": "926be5825da7b35f00b8b7018b375ce77c2695b30107cdbc222a48d7fa0fab1a"
+      },
+      "second": {
+        "edition": "anna-katharine-green_the-leavenworth-case",
+        "revision": "55222a828b54f308113036dd3a50bfbb1d884104",
+        "title": "The Leavenworth Case",
+        "writers": [
+          "Anna Katharine Green"
+        ],
+        "sha256": "2a616491e6c29f044125968b474935daa3cf909db6cd79ca2ae5456196cd99fa"
+      },
+      "auxiliary": {
+        "edition": "samuel-richardson_clarissa",
+        "revision": "78fe9a7fa84998e6e1263344300b8a38e9b4b072",
+        "title": "Clarissa",
+        "writers": [
+          "Samuel Richardson"
+        ],
+        "sha256": "bf74684534138339e4561a7576bd52517af176ee3cfe47c8f45e89445d2d831c"
+      }
+    },
+    {
+      "first": {
+        "edition": "edgar-rice-burroughs_tarzan-of-the-apes",
+        "revision": "47b5ec3d598f58a07c0061437ac2ebfcc5899184",
+        "title": "Tarzan of the Apes",
+        "writers": [
+          "Edgar Rice Burroughs"
+        ],
+        "sha256": "7e7d234395bf68c4998515d88b0283673790c728f283fc1f6944fd5ebfc0a97f"
+      },
+      "second": {
+        "edition": "david-hume_a-treatise-of-human-nature",
+        "revision": "c59dc1395656db3374c49bae5a1c2c7823ba7bd2",
+        "title": "A Treatise of Human Nature",
+        "writers": [
+          "David Hume"
+        ],
+        "sha256": "65f2f853cd67e57c21db043fc27dfcf8b2df3ca21dbe55027f16a5d0db72322e"
+      },
+      "auxiliary": {
+        "edition": "louisa-may-alcott_little-women",
+        "revision": "279cdbb9a6885afd1b1321d8c1b687d6448199cf",
+        "title": "Little Women",
+        "writers": [
+          "Louisa May Alcott"
+        ],
+        "sha256": "198e5f412162714eae44e9a3e035ba423e05aa5aa6dd8bd9543cdffb4cbbcb3a"
+      }
+    },
+    {
+      "first": {
+        "edition": "l-m-montgomery_anne-of-green-gables",
+        "revision": "ad1a2d7555fe1399a6ed380f7c3b4b8847b55cfc",
+        "title": "Anne of Green Gables",
+        "writers": [
+          "L. M. Montgomery"
+        ],
+        "sha256": "81ccb9a35724fcde798a51e30f53dc0565738cea3e017216833e72c972e48805"
+      },
+      "second": {
+        "edition": "samuel-butler_the-way-of-all-flesh",
+        "revision": "58bcca92c228ccc28b7b144e0d982ae3057fccd7",
+        "title": "The Way of All Flesh",
+        "writers": [
+          "Samuel Butler"
+        ],
+        "sha256": "afb484bffc7b997759a74087ec19463d65a5c9fd11802db5dd0ef726b4d3d775"
+      },
+      "auxiliary": {
+        "edition": "george-eliot_middlemarch",
+        "revision": "2e392f168d49b54abfca7c2731a52847c5e96863",
+        "title": "Middlemarch",
+        "writers": [
+          "George Eliot"
+        ],
+        "sha256": "fa3a8cd68a2c20a8538aa69b2d1b2796e36a400373a2d078436997e79e1b9a4c"
+      }
+    },
+    {
+      "first": {
+        "edition": "elizabeth-von-arnim_the-enchanted-april",
+        "revision": "136190a9089dd3822e63bb8b846e36024abfd4b4",
+        "title": "The Enchanted April",
+        "writers": [
+          "Elizabeth von Arnim"
+        ],
+        "sha256": "a6b95493f7d5035069b398bd226c229b93921a326e146ec95a8fa6edaee2a789"
+      },
+      "second": {
+        "edition": "t-e-lawrence_seven-pillars-of-wisdom",
+        "revision": "3442713fb72828dcab84e435d833e60cb0dcbd10",
+        "title": "Seven Pillars of Wisdom",
+        "writers": [
+          "T. E. Lawrence"
+        ],
+        "sha256": "0b524f79c2d8462697d4c09dd8d31b29456e55d628a98399fb657ac15023f7a3"
+      },
+      "auxiliary": {
+        "edition": "walter-scott_ivanhoe",
+        "revision": "b1b7b54a255fa8eeed7febc108925cb35a8705f8",
+        "title": "Ivanhoe",
+        "writers": [
+          "Walter Scott"
+        ],
+        "sha256": "cd326d6058dc561c691a2ef7b8adb6f774ff751159a16420741672a6bb1b74cd"
+      }
+    },
+    {
+      "first": {
+        "edition": "g-k-chesterton_the-innocence-of-father-brown",
+        "revision": "ba851874b9747da9e49af40c29d9cf733d06e17a",
+        "title": "The Innocence of Father Brown",
+        "writers": [
+          "G. K. Chesterton"
+        ],
+        "sha256": "8394e25a4a4cb2cc81c44e3753ed32cdbe69f5bfbc6e9bdfa4da7fadd09fa218"
+      },
+      "second": {
+        "edition": "nathaniel-hawthorne_the-house-of-the-seven-gables",
+        "revision": "4174f4f50d0f83844881963a93f2b79ac3ff93d9",
+        "title": "The House of the Seven Gables",
+        "writers": [
+          "Nathaniel Hawthorne"
+        ],
+        "sha256": "47657a2b5e06a69bedb59f30238370a2efa92cc0c06c869502fb0918e44ce81b"
+      },
+      "auxiliary": {
+        "edition": "henry-fielding_the-history-of-tom-jones-a-foundling",
+        "revision": "46c6ebbb8bbff4cff8f30049491ad616936fdbaf",
+        "title": "The History of Tom Jones, a Foundling",
+        "writers": [
+          "Henry Fielding"
+        ],
+        "sha256": "679844d75773d1f58b1128e4fd3bbecac2417141805c03ddfa93d1e50103c0ae"
+      }
+    }
+  ],
+  "targets": "9045e2557bf9f1975baba0f4b931b236c6ef35027c63840eb0230aa211ae5bc9",
+  "auxiliary": "37cc975168b15e74a42ad0038f6ac5985223cf890171a9be424666de5e652492"
+}

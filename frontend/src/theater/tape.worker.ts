@@ -1,7 +1,7 @@
-import type { EnvDescriptor } from '../data/envs';
+import { needsSharedTable, type EnvDescriptor } from '../data/envs';
 import { HEALTH_ALIVE, POLICIES, type Policy } from '../data/layout';
 import type { TapeHeader } from '../data/replay';
-import { sceneOf } from '../scenes/table';
+import { decoderFor } from '../scenes/table';
 import { blockOf, deriveBlock, frameOf } from '../sim/events';
 import type { EnvDecoder, EventBlock } from '../sim/types';
 import { tickAccumulator } from './recording';
@@ -12,9 +12,8 @@ interface OakWasm {
   memory: WebAssembly.Memory;
   wasm_alloc(bytes: number): number;
   wasm_free(ptr: number): void;
-  wasm_shared_bytes(): number;
   wasm_env_id_by_name(namePtr: number): number;
-  wasm_load_all_shared(src: number, bytes: number): number;
+  wasm_shared_buffer(envId: number, bytes: number): number;
   wasm_init_frame(envId: number, seed: number, horizon: number): number;
   wasm_slot_begin(slot: number, hdrPtr: number, hdrLen: number): number;
   wasm_slot_append_chunk(slot: number, chunkPtr: number, chunkLen: number): number;
@@ -73,8 +72,7 @@ const WASM_SLOT_BUDGET = 200 * 1024 * 1024;
 let wasmPromise: Promise<OakWasm> | null = null;
 let wasmInstance: OakWasm | null = null;
 let compiledModule: WebAssembly.Module | null = null;
-let sharedPromise: Promise<void> | null = null;
-let sharedReady = false;
+const shared = new Map<string, { runId: string; ready: Promise<void> }>();
 const envNumIds = new Map<string, number>();
 
 let scratchPtr = 0;
@@ -116,32 +114,32 @@ async function getWasm(): Promise<OakWasm> {
     });
     const w = inst.exports as unknown as OakWasm;
     wasmInstance = w;
-    startSharedLoad(w);
     return w;
   })();
   return wasmPromise;
 }
 
-function startSharedLoad(w: OakWasm): void {
-  if (sharedPromise) return;
-  sharedPromise = (async () => {
-    try {
-      const res = await fetch('/api/shared.bin');
-      if (!res.ok) return;
-      const bytes = new Uint8Array(await res.arrayBuffer());
-      if (bytes.byteLength !== (w.wasm_shared_bytes() >>> 0)) return;
-      const ptr = w.wasm_alloc(bytes.byteLength);
-      new Uint8Array(w.memory.buffer, ptr, bytes.byteLength).set(bytes);
-      w.wasm_load_all_shared(ptr, bytes.byteLength);
-      w.wasm_free(ptr);
-      sharedReady = true;
-    } catch {}
+async function ensureShared(w: OakWasm, envId: string, runId?: string): Promise<void> {
+  if (!needsSharedTable(envId)) return;
+  const family = envId.replace(/^(Chess|Sokoban)-.*/, '$1');
+  const hit = shared.get(family);
+  if (hit && (!runId || hit.runId === runId)) return hit.ready;
+  if (!runId) throw new Error(`No active recording for ${envId}`);
+  const env = resolveEnvNumId(w, envId);
+  if (env < 0) throw new Error(`The replay module lacks ${envId}`);
+  const ready = (async () => {
+    const res = await fetch(`/api/runs/${encodeURIComponent(runId)}/shared/${encodeURIComponent(envId)}`);
+    if (!res.ok) throw new Error(`Missing ${envId} shared data for ${runId}`);
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (shared.get(family)?.runId !== runId) return;
+    const ptr = w.wasm_shared_buffer(env, bytes.byteLength);
+    if (!ptr) throw new Error(`Shared table size mismatch for ${envId}`);
+    new Uint8Array(w.memory.buffer, ptr, bytes.byteLength).set(bytes);
   })();
-}
-
-async function ensureSharedIfSlow(envId: string): Promise<void> {
-  if (!sharedReady && sharedPromise && (envId.startsWith('Sokoban-') || envId.startsWith('Chess-'))) {
-    await sharedPromise;
+  shared.set(family, { runId, ready });
+  try { await ready; } catch (error) {
+    if (shared.get(family)?.ready === ready) shared.delete(family);
+    throw error;
   }
 }
 
@@ -623,7 +621,7 @@ async function drainPrefetch(w: OakWasm): Promise<void> {
       let keyBuf: Uint8Array | null = null;
       let metaWidth = 0;
       try {
-        await ensureSharedIfSlow(item.envId);
+        await ensureShared(w, item.envId);
         if (ctrl.signal.aborted) { if (slots[slot] === entry) freeSlot(w, slot); break; }
         const url = `/api/runs/${encodeURIComponent(item.runId)}/replay/${item.lane}`;
         const res = await streamBundleIntoSlot(
@@ -707,7 +705,7 @@ self.onmessage = async (event: MessageEvent) => {
     const horizon: number = msg.horizon;
     try {
       const w = await getWasm();
-      await ensureSharedIfSlow(envId);
+      await ensureShared(w, envId);
       const envNum = resolveEnvNumId(w, envId);
       if (envNum < 0) {
         self.postMessage({ type: 'probe_init_res', reqId, ok: false });
@@ -809,7 +807,7 @@ self.onmessage = async (event: MessageEvent) => {
     currentLoaded = 0;
     currentHeader = null;
     currentHorizon = horizon;
-    currentDecoder = sceneOf(environment).decoder;
+    currentDecoder = decoderFor(environment);
     currentAnchor = Math.floor(initialStep / BLOCK_FRAMES);
     sentBlocks.clear();
     derivedBlocks.clear();
@@ -826,7 +824,7 @@ self.onmessage = async (event: MessageEvent) => {
     try {
       const w = await getWasm();
       if (opId !== currentOpId) return;
-      await ensureSharedIfSlow(environment.envId);
+      await ensureShared(w, environment.envId, runId);
       if (opId !== currentOpId) return;
 
       const warm = completedSlot(key, expectedHash);

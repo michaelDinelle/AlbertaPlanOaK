@@ -1,12 +1,22 @@
 #ifndef OAK_BUNDLE_FORMAT_H
 #define OAK_BUNDLE_FORMAT_H
 #include <stdint.h>
+#include "env.h"
 
 #define OAK_BUNDLE_MAGIC 0x424B414Fu
 #define OAK_CHUNK_MAGIC 0x4B48434Fu
 #define OAK_FOOTER_MAGIC 0x544F4F46u
 #define OAK_KEY_STRIDE 1000u
 #define OAK_CHUNK_STEPS 2000u
+
+static inline uint64_t oak_shared_bytes(const EnvSpec *spec) {
+    uint64_t offset = env_sharedOffset(spec->id), end = env_sharedWords();
+    for (uint32_t i = 0; i < OAK_ENV_TABLE_COUNT; i++) {
+        uint64_t next = env_sharedOffset(env_at(i)->id);
+        if (next > offset && next < end) end = next;
+    }
+    return (end - offset) * sizeof(float);
+}
 
 typedef struct {
     uint32_t magic, envId, policy, seed, horizon, width, controls, isBox;

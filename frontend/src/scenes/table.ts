@@ -92,7 +92,7 @@ import { permutedDecoder } from '@sim/envs/permuted';
 import { reciteDecoder } from '@sim/envs/recite';
 
 export interface SceneRow {
-  decoder: EnvDecoder;
+  decoder?: EnvDecoder;
   load: () => Promise<{ default: SceneFactory }>;
 }
 
@@ -179,6 +179,7 @@ const SCENES: Record<string, SceneRow | undefined> = {
   Skirmish: { decoder: skirmishDecoder, load: () => import('./skirmish/index') },
   SubsetParity: { decoder: subsetParityDecoder, load: () => import('./subsetParity/index') },
   Tetris: { decoder: tetrisDecoder, load: () => import('./tetris/index') },
+  Text: { load: () => import('./text/index') },
   Sokoban: { decoder: sokobanDecoder, load: () => import('./sokoban/index') },
   Taxi: { decoder: taxiDecoder, load: () => import('./taxi/index') },
   Tiger: { decoder: tigerDecoder, load: () => import('./tiger/index') },
@@ -202,6 +203,12 @@ export function sceneOf(env: EnvDescriptor): SceneRow {
   const row = SCENES[environmentName(env)];
   if (!row) throw new Error(`No scene is registered for ${environmentName(env)}`);
   return row;
+}
+
+export function decoderFor(env: EnvDescriptor): EnvDecoder {
+  const { decoder } = sceneOf(env);
+  if (!decoder) throw new Error(`${env.envId} uses native replay`);
+  return decoder;
 }
 
 export const posterOf = (name: string): string => `/posters/${name}.webp`;

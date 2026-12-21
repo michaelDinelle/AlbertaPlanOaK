@@ -18,7 +18,6 @@ typedef struct {
 
 static float *g_shared;
 static uint8_t g_sharedBuilt[OAK_ENV_TABLE_MAX];
-static uint32_t g_allSharedLoaded;
 
 static uint32_t *g_evalExtra;
 static uint32_t *g_evalExtraRaw;
@@ -58,7 +57,6 @@ static void ensure_shared_alloc(void) {
 
 static void ensure_shared_for(const EnvSpec *spec) {
     ensure_shared_alloc();
-    if (g_allSharedLoaded) return;
     for (uint32_t i = 0u; i < OAK_ENV_TABLE_COUNT; i++) {
         if (env_at(i)->id == spec->id) {
             if (g_sharedBuilt[i]) return;
@@ -183,22 +181,21 @@ static void load_action(const BundleSlot *b, uint32_t step, float *ctrl) {
 
 EMSCRIPTEN_KEEPALIVE void *wasm_alloc(uint32_t bytes) { return malloc(bytes ? bytes : 1u); }
 EMSCRIPTEN_KEEPALIVE void wasm_free(void *p) { free(p); }
-EMSCRIPTEN_KEEPALIVE uint32_t wasm_shared_bytes(void) { return (uint32_t)(env_sharedWords() * sizeof(float)); }
 EMSCRIPTEN_KEEPALIVE int32_t wasm_env_id_by_name(const char *name) {
     const EnvSpec *s = env_named(name);
     return s ? (int32_t)s->id : -1;
 }
 
-EMSCRIPTEN_KEEPALIVE uint32_t wasm_load_all_shared(const uint8_t *src, uint32_t bytes) {
-    uint32_t expected = (uint32_t)(env_sharedWords() * sizeof(float));
-    if (!src || bytes != expected) return 0u;
+EMSCRIPTEN_KEEPALIVE uint32_t wasm_shared_buffer(uint32_t envId, uint32_t bytes) {
+    const EnvSpec *spec = spec_by_id(envId);
+    if (!spec || !bytes || bytes != oak_shared_bytes(spec)) return 0u;
     ensure_shared_alloc();
-    memcpy(g_shared, src, expected);
-    for (uint32_t i = 0u; i < OAK_ENV_TABLE_COUNT; i++) g_sharedBuilt[i] = 1u;
-    g_allSharedLoaded = 1u;
+    for (uint32_t i = 0u; i < OAK_ENV_TABLE_COUNT; i++) {
+        if (strcmp(env_at(i)->family, spec->family) == 0) g_sharedBuilt[i] = 1u;
+    }
     g_cursorValid = 0u;
     g_scanCursorValid = 0u;
-    return 1u;
+    return (uint32_t)(uintptr_t)(g_shared + env_sharedOffset(spec->id));
 }
 
 EMSCRIPTEN_KEEPALIVE uint32_t wasm_width(void) { return g_lastWidth; }

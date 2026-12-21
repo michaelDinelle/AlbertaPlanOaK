@@ -85,7 +85,7 @@ export interface Rates {
 
 export const rateWindow = (steps: number): number => Math.max(Math.floor(steps / 5), 1);
 
-export function windowedRates(rec: Recording, envId: string, lanes: readonly number[], win: number): Rates {
+export function windowedRates(rec: Recording, envId: string, lanes: readonly number[], win: number, rate = (sum: number, steps: number) => sum / steps): Rates {
   const slice = rec.envSeries[envId];
   if (!slice) return { x: [], perLane: lanes.map(() => []), iqm: [], p10: [], p90: [] };
   const allLanes = envLanes(rec.meta, envId).lanes;
@@ -109,7 +109,7 @@ export function windowedRates(rec: Recording, envId: string, lanes: readonly num
     cols.forEach((col, i) => {
       const si = col >= 0 ? at(slice, width, r, col) : NaN;
       const sj = col >= 0 && jj >= 0 ? at(slice, width, jj, col) : 0;
-      const v = span > 0 ? (si - sj) / span : NaN;
+      const v = span > 0 ? rate(si - sj, span) : NaN;
       out.perLane[i]!.push(Number.isFinite(v) ? v : null);
       if (Number.isFinite(v)) finite.push(v);
     });

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from 'react';
-import type { Policy } from '../data/layout';
+import { POLICIES, type Policy } from '../data/layout';
+import { isTextStream } from '../data/envs';
 import { formatClock, formatCount, formatStep } from '../format';
-import { cycleSpeed, patch, selectPolicy, store } from '../store';
+import { cycleSpeed, patch, selectPolicy, stepJump, store } from '../store';
 import type { Tick } from '../theater/recording';
 import { frameListeners, progressListeners, type Frame, type Progress, type Stage } from '../theater/stage';
-import { POLICY_NAMES, POLICY_ORDER } from './charts';
+import { POLICY_NAMES } from './charts';
 
 function BarButton({ on, disabled, title, onClick, children }: { on?: boolean; disabled?: boolean; title: string; onClick: (event: MouseEvent<HTMLButtonElement>) => void; children: ReactNode }) {
   return (
@@ -23,12 +24,40 @@ function BarButton({ on, disabled, title, onClick, children }: { on?: boolean; d
 
 const POLICY_ON = { oak: 'bg-oak/25 ring-oak/50', ppo: 'bg-ppo/25 ring-ppo/50', random: 'bg-random/25 ring-random/50', oracle: 'bg-oracle/25 ring-oracle/50' } as const;
 
-export function PolicySwitch({ available, onHoverPolicy }: { available: Record<Policy, boolean>; onHoverPolicy?: (policy: Policy) => void }) {
-  const { policy } = store.use();
+export function TextActions({ stage }: { stage: RefObject<Stage | null> }) {
+  const rule = useRef<HTMLButtonElement>(null);
+  const write = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const refresh = () => {
+      const f = stage.current?.textFrame();
+      if (rule.current) rule.current.disabled = f?.nextRule == null;
+      if (write.current) write.current.disabled = !f || (f.generationComplete && f.origin === f.cursor);
+    };
+    refresh();
+    frameListeners.add(refresh);
+    return () => { frameListeners.delete(refresh); };
+  }, [stage]);
+  const jump = () => {
+    const step = stage.current?.nextEvent('cue');
+    if (step === undefined) return;
+    patch({ playing: false });
+    stage.current?.seekStep(step);
+  };
+  return (
+    <div className="text-actions glass flex h-9 shrink-0 items-center rounded-lg px-1 text-xs text-ink">
+      <button type="button" ref={rule} onClick={jump} className="h-7 rounded px-2 hover:bg-white/10 disabled:text-ink-faint/60" title="Pause at the next answer linked to a prior rule">Next rule</button>
+      <span className="h-4 w-px bg-white/15" />
+      <button type="button" ref={write} onClick={() => stage.current?.writeFromHere()} className="h-7 rounded px-2 text-accent hover:bg-white/10 disabled:text-ink-faint/60" title="Start writing from the exact source prefix shown, then play">Write<span> from here</span></button>
+    </div>
+  );
+}
+
+export function PolicySwitch({ available, onHoverPolicy }: { available: Partial<Record<Policy, boolean>>; onHoverPolicy?: (policy: Policy) => void }) {
+  const policy = store.use(s => s.policy);
   return (
     <div className="glass flex h-12 items-center gap-1 rounded-lg px-2">
       <span className="px-1.5 text-2xs uppercase tracking-label">policy</span>
-      {POLICY_ORDER.map((p) => {
+      {POLICIES.map((p) => {
         const absent = !available[p];
         return (
           <button
@@ -76,7 +105,7 @@ export function PlaybackBar({ stage, live }: { stage: RefObject<Stage | null>; l
     } else if (meta.status === 'error') {
       readoutRef.current.textContent = 'error';
       lastMode.current = 'error';
-    } else if (meta.status === 'buffering') {
+    } else if (meta.status === 'buffering' && !isTextStream(store.get().envId)) {
       readoutRef.current.textContent = 'Buffering replay…';
       lastMode.current = 'buffering';
     }
@@ -109,7 +138,9 @@ export function PlaybackBar({ stage, live }: { stage: RefObject<Stage | null>; l
       if (!scrubbing.current && mode === lastMode.current && now - lastReadoutAt.current < 100) return;
       lastReadoutAt.current = now;
       lastMode.current = mode;
-      if (mode === 'stream') {
+      if (isTextStream(store.get().envId)) {
+        readoutRef.current.textContent = `${formatCount(step)} / ${formatStep(totalRef.current)} B`;
+      } else if (mode === 'stream') {
         readoutRef.current.textContent = `streaming ${formatStep(frame.loadedSteps)} / ${formatStep(frame.requestedStep)} of ${formatStep(totalRef.current)}`;
       } else {
         readoutRef.current.textContent = `step ${frame.step < 0 ? 'start' : formatCount(frame.step)} of ${formatStep(totalRef.current)} · ${formatClock(frame.simTime)}`;
@@ -170,7 +201,8 @@ export function PlaybackBar({ stage, live }: { stage: RefObject<Stage | null>; l
   };
 
   const idle = meta.status === 'empty' || meta.status === 'error';
-  const jump = 20;
+  const jump = store.use(stepJump);
+  const stride = jump === 1 ? '1 byte' : `${formatStep(jump)} steps`;
   const busiest = ticks.reduce((max, tick) => Math.max(max, tick.count), 1);
   const step = (delta: number): void => {
     patch({ playing: false });
@@ -180,14 +212,14 @@ export function PlaybackBar({ stage, live }: { stage: RefObject<Stage | null>; l
   return (
     <div className={`glass flex h-12 w-[760px] max-w-full items-center gap-1 rounded-lg px-2 ${idle ? 'opacity-80' : ''}`}>
       <BarButton title={playing ? 'Pause (space)' : 'Play (space)'} disabled={idle} onClick={() => patch({ playing: !playing })}>{playing ? '❚❚' : '▶'}</BarButton>
-      <BarButton title={`Back ${formatStep(jump)} steps (← · shift for ×10)`} disabled={idle} onClick={event => step(-jump * (event.shiftKey ? 10 : 1))}>‹</BarButton>
-      <BarButton title={`Ahead ${formatStep(jump)} steps (→ · shift for ×10)`} disabled={idle} onClick={event => step(jump * (event.shiftKey ? 10 : 1))}>›</BarButton>
+      <BarButton title={`Back ${stride} (← · shift for ×10)`} disabled={idle} onClick={event => step(-jump * (event.shiftKey ? 10 : 1))}>‹</BarButton>
+      <BarButton title={`Ahead ${stride} (→ · shift for ×10)`} disabled={idle} onClick={event => step(jump * (event.shiftKey ? 10 : 1))}>›</BarButton>
       <div className="relative mx-2 h-7 min-w-32 flex-1 rounded-md hover:bg-white/5 has-[:focus-visible]:ring-1 has-[:focus-visible]:ring-accent" title="Drag anywhere in the run">
         <div className="absolute inset-x-0 top-1/2 h-[3px] -translate-y-1/2 rounded-full bg-white/15" />
         <div ref={availRef} className="absolute inset-x-0 top-1/2 h-[5px] origin-left rounded-full bg-good/30" style={{ transform: 'translateY(-50%) scaleX(0)', willChange: 'transform' }} />
         <div ref={fillRef} className="absolute inset-x-0 top-1/2 h-[3px] origin-left rounded-full bg-accent" style={{ transform: 'translateY(-50%) scaleX(0)', willChange: 'transform' }} />
         <div className="pointer-events-none absolute inset-0">
-          {ticks.map((tick, i) => {
+          {jump !== 1 && ticks.map((tick, i) => {
             const density = Math.sqrt(tick.count / busiest);
             const height = 6 + 8 * density;
             return (
@@ -222,7 +254,7 @@ export function PlaybackBar({ stage, live }: { stage: RefObject<Stage | null>; l
         <span className="inline-block w-9 text-center tabular-nums">×{speed}</span>
       </BarButton>
       <div className="mx-0.5 h-5 w-px bg-white/10" />
-      <BarButton on={debug} title="Show what the world is really doing (g)" onClick={() => patch({ debug: !debug })}>◎</BarButton>
+      <BarButton on={debug} title={jump === 1 ? 'Inspect both streams (g)' : 'Show what the world is really doing (g)'} onClick={() => patch({ debug: !debug, ...(jump === 1 && !debug ? { panelOpen: true, panel: 'reward' } : {}) })}>◎</BarButton>
       {live && <span className="mx-1 size-1.5 motion-safe:animate-pulse rounded-full bg-good" title="Being recorded right now" />}
     </div>
   );

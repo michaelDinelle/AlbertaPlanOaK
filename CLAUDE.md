@@ -68,6 +68,32 @@ When a rule drifts from the cited research, fix the rule — never preserve folk
 19. **Strict wave discipline (`wave → promote → next wave`).** A wave is strictly one promoted `best` via full 32-seed `./fleet`, never an unpromoted `./fleet try` batch. Never sit on a verified promotable candidate (`>= 1.01x` bit-exact speedup or `BETTER` reward at `>= 1.00x` paired speed) to chase extra bundled tries: promote it immediately via full 32-seed `./fleet`, run `./fleet radar`, create a feature branch if on `main`, commit and push the promoted wave cleanly, and only then start the next wave strictly off the newly promoted `best`. Always probe against frozen `<best>/oak` so speed never drifts from `best`. Never run `./fleet trace` (`xctrace`) unattended without a hard timeout; use `objdump -d` for hot-function instruction and stack-spill inspection during autonomous runs.
 20. **The best's recorded throughput is a high-water mark.** A candidate promotes only when its own recording's steps/s is at least the best's; the gate refuses anything lower, whatever its paired speed or reward. Machine load is never a reason: an improvement must be large enough to print above the mark.
 
+## Radar history
+
+The radar compares OaK’s full progression on the **current suite**. Follow the radar and OaK evolution table on `main` for presentation, order, dates, contributor and model credits, and published steps/s. Preserve all 18 original milestones and their exact kernel commits, geometry and behaviour. Use Git history solely for attribution and reproduction. Keep environment diagnostics elsewhere.
+
+For the first six Metal milestones, use the exact C ports from December 5, 2026 (PR #11). Keep them in `History/ports/` with build settings and hashes pinned in `fleet.c`. Use that day’s `score_all.py` only as evidence of the six recording mappings. Never depend on it or substitute kernels.
+
+**Compare peers on equal terms.** Require the same interface, scoring, diagnostic and replay controls, evaluation work and timing boundaries. Give causal peers equal information. Policies may differ in state and behaviour, and actions may change subsequent observations. Report transfer tests, data and compute comparisons, and ablations using extra labels or privileged inputs separately.
+
+**Text Oracle is Laplace’s demon.** Display OaK, PPO, Random and Oracle. The previous-byte count predictor is diagnostic only. Only the native Text Oracle policy may know unrevealed bytes. It assigns probability 1 to each realized byte, giving zero surprise, 0 bits/byte, byte perplexity 1 and Text’s radar anchor at 1. Never cap scores at a practical predictor. Other environments retain their own Oracles.
+
+**Score every byte.** Keep real writing and delayed dependencies in one Text block and one continuing stream per lane without identity signals. Before each reveal, every policy must define one next-byte distribution over the full byte alphabet. Causal policies use only the revealed prefix and its feedback. Score the realized byte once by its exact surprise `−log₂ P(actual byte | prefix)`. The sole reward is negative surprise.
+
+**Learn from every byte.** Give every realized prediction full learning credit. Beyond checking reward sums, verify that each learning peer uses the complete feedback implied by its pre-reveal distribution. Prefer the fastest equally expressive generic interface, direct or factored. Account for all prediction and update work per scored byte.
+
+**Generate continuously.** Run each replayable policy from its own authenticated state through the same native prediction, scoring, sampling, feedback, generation and replay path. Never special-case policies in the frontend, synthesize results per policy, substitute another policy or copy source bytes into generated output. At every cursor on every seed, including the empty prefix and end, expose the forecast and free writing. Use identical prompts and generation rules. Isolate state at that exact prefix and feed back only the policy’s own output. Never sample positions, impose a length cutoff or alter scored learning. Account for generation cost separately.
+
+Only when the user explicitly requests a local preview of the Text addition, use `./fleet preview` to queue a full-horizon recording of the entire protected schedule plus Text. This unpaired preview cannot change `best`, promote, publish or replace the speed-gated `./fleet adopt` process.
+
+After adding or changing an environment, queue `./fleet history <recording>` for the completed full recording of the current suite. Once it succeeds, run `./fleet radar --local <recording>` with the same ID. Omit the ID from both commands only when `best` is that recording.
+
+1. **Reuse verified work.** Match kernel, environment and control sources, geometry, build and floating-point settings, dimensions, independent streams and schedule. Reuse compatible lanes, proofs and baselines. Preserve recordings when semantics change and recompute affected results. Never use scratch runs.
+2. **Prove identical behaviour.** For cached extensions, independently recheck the first seed of each retained environment. Distinguish copied lanes from rechecks. For each shared lane of the same kernel, match the final reward hash (`hash.u64`) and every window’s cumulative reward (`series/rewardSum.f32`) bit for bit by environment and seed.
+3. **Recompute all scores.** Require one healthy lane per environment and fixed seed in the same catalog order, with identical full horizon, windows, controls, categories and scoring. Normalize environment means by `(agent - random) / (oracle - random)`, then average environments per category and overall. Never carry aggregates forward.
+4. **Verify the outputs.** Check every milestone and its evidence in `milestones.csv`. Use one verified dataset for the full radar in the style of `main` and the matching local README. Keep published steps/s separate from independently measured full-schedule rates. Label differing or unknown timing boundaries. Never project throughput.
+
+Withhold release until coverage and proof are complete. Never shorten or split the timeline, or present partial results as complete. Local history and rendering leave `best` and the public README untouched. Only the normal gate promotes. `./fleet radar` publishes and updates the README.
 
 ## Performance: timing (verified 2026-09-21)
 

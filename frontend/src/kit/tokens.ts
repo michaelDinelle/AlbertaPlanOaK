@@ -56,6 +56,7 @@ export const TOKENS: DesignTokens = {
   },
   accents: {
     foliage: 0xa9d954,
+    Text: 0xff518d,
     Acrobot: 0xf2a7c3, CartPoleSwingUp: 0xf0c25e, MountainCar: 0xe86e4d, Pendulum: 0xffb35e, PuddleWorld: 0x7fc8e8, ScentPuck: 0xe89a5e, Tracking: 0xd9a8ff, Catch: 0xffd166,
     HalfCheetah: 0xffb347, Reacher: 0x6fe0d0, InvertedDoublePendulum: 0xc0a8ff, Hopper: 0xffc07a, Quadrotor2D: 0xa0e6ff, Arm2: 0x9ecbff, MinAtar: 0xff7ad9,
     FourRoomsHall: 0x8fd47a, FourRooms: 0x8fd47a, BlockingMaze: 0xb9c27a, ShortcutMaze: 0xd9c27a, CliffWalk: 0xd97b6c, Taxi: 0xf5d35c, Sokoban: 0xc9a27a, DeepSea: 0x5ee0c8, RiverSwim: 0x6fb8e8,

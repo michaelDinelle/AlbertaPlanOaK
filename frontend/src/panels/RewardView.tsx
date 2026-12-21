@@ -1,11 +1,14 @@
 import { memo, useCallback, useMemo, type PointerEvent, type RefObject } from 'react';
 import type { Recording } from '../data/layout';
+import { isTextStream } from '../data/envs';
+import { bitsPerByte, formatBytePerplexity } from '@sim/envs/text';
 import { cached, deathStep, deliveredRate, envLanes, rateWindow, windowedRates } from '../derive';
 import { formatCount, formatRate, formatSigned, formatStep } from '../format';
 import { selectSeed, seriesRevision, store } from '../store';
 import type { Stage } from '../theater/stage';
 import { Key, POLICY_NAMES, POLICY_TOKENS } from './charts';
 import { Plot } from './Plot';
+import { TextDetails } from './TextDetails';
 import type { PlotSpec } from './plotter';
 
 const SPARK_H = 16;
@@ -92,11 +95,23 @@ export interface Comparison {
 const seriesFor = (rec: Recording, envId: string) =>
   cached(rec, `reward/${envId}`, () => {
     const lanes = envLanes(rec.meta, envId);
-    const rates = windowedRates(rec, envId, lanes.lanes, rateWindow(rec.meta.steps));
+    const text = isTextStream(envId);
+    const rates = text
+      ? windowedRates(rec, envId, lanes.lanes, rec.meta.steps, bitsPerByte)
+      : windowedRates(rec, envId, lanes.lanes, rateWindow(rec.meta.steps));
+    const curve = text ? rates.x.map((_, i) => {
+      let total = 0;
+      for (const lane of rates.perLane) {
+        const value = lane[i];
+        if (value == null) return null;
+        total += value;
+      }
+      return total / lanes.seeds.length;
+    }) : rates.iqm;
     const rows = lanes.seeds
       .map((s, i) => ({ seed: s, rate: deliveredRate(rec, lanes.lanes[i]!), death: deathStep(rec, lanes.lanes[i]!), spark: sparkPath(rates.perLane[i] ?? [], rates.x) }))
       .sort((a, b) => (b.rate ?? -Infinity) - (a.rate ?? -Infinity) || a.seed - b.seed);
-    return { lanes, rates, rows };
+    return { lanes, rates, rows, curve };
   });
 
 export const RewardView = memo(function RewardView({ stage, runId, envId, seed, compare, onHoverSeed }: { stage: RefObject<Stage | null>; runId: string; envId: string; seed: number; compare: Comparison[]; onHoverSeed?: (seed: number) => void }) {
@@ -110,10 +125,13 @@ export const RewardView = memo(function RewardView({ stage, runId, envId, seed, 
   const active = recordings[runId]!;
   const policy = active.meta.policy;
   const tone = POLICY_TOKENS[policy];
+  const text = isTextStream(envId);
+  const heading = text ? 'Online loss · bits/byte' : 'Reward per step';
+  const summary = text ? 'mean' : 'average';
   const horizon = Math.max(1, active.meta.steps);
   const win = rateWindow(active.meta.steps);
-  const { lanes, rates, rows } = seriesFor(active, envId);
-  const primary = `${POLICY_NAMES[policy]} average`;
+  const { lanes, rates, rows, curve } = seriesFor(active, envId);
+  const primary = text ? POLICY_NAMES[policy] : `${POLICY_NAMES[policy]} ${summary}`;
   const spec = useMemo<PlotSpec>(() => {
     const recs = store.get().recordings;
     return {
@@ -122,30 +140,51 @@ export const RewardView = memo(function RewardView({ stage, runId, envId, seed, 
       band: { x: rates.x, lo: rates.p10, hi: rates.p90, tone },
       lines: [
         ...compare.map((c) => {
-          const other = seriesFor(recs[c.runId]!, envId).rates;
-          return { x: other.x, y: other.iqm, tone: c.tone, width: 1.2, label: `${c.label} average` };
+          const other = seriesFor(recs[c.runId]!, envId);
+          return { x: other.rates.x, y: other.curve, tone: c.tone, width: 1.2, label: `${c.label} ${summary}` };
         }),
-        { x: rates.x, y: rates.iqm, tone, width: 1.6, label: primary },
+        { x: rates.x, y: curve, tone, width: 1.6, label: text ? primary + ' mean' : primary },
         { x: rates.x, y: rates.perLane[lanes.seeds.indexOf(seed)] ?? [], tone: 'var(--color-seed)', width: 1.2, label: 'selected seed' },
       ],
     };
-  }, [horizon, rates, tone, compare, seriesSig, envId, primary, lanes, seed]);
+  }, [horizon, rates, curve, tone, compare, seriesSig, envId, primary, summary, lanes, seed, text]);
   const seek = useCallback((step: number, dragging = false): void => stage.current?.seekStep(step, dragging), [stage]);
   const last = rates.x[rates.x.length - 1] ?? 0;
+  const full = text && last === horizon ? curve.at(-1) ?? null : null;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
-      <div className="px-2 text-2xs uppercase tracking-label" title={`trailing ${formatStep(win)}-step mean · IQM of seeds · band 10–90th percentile`}>Reward per step</div>
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 px-2">
+      {text ? (
+        <div className="text-metrics px-3 text-xs text-ink-dim" title="Mean surprise per source byte, −log₂ P(true byte). Self-fed writing is unscored. Laplace’s demon is the perfect-information reference.">
+          <div className="flex justify-between text-2xs">
+            <span>{POLICY_NAMES[policy]} · {rows.length} seeds{full !== null && ' · full-run mean'}</span>
+            <span>Lower is better ↓</span>
+          </div>
+          {full !== null && <div className="mt-1 flex items-baseline justify-between gap-x-2 tabular-nums">
+            <span><strong className="mr-1 text-xl text-ink">{full.toFixed(3)}</strong> bits/byte</span>
+            <span title="2 raised to bits per byte"><strong className="mr-1 text-xl text-ink">{formatBytePerplexity(full)}</strong> byte perplexity</span>
+          </div>}
+        </div>
+      ) : <div className="px-2 text-2xs uppercase tracking-label" title={`trailing ${formatStep(win)}-step mean · IQM of seeds · band 10–90th percentile`}>{heading}</div>}
+      <div className="plot-keys flex flex-wrap items-center gap-x-2.5 gap-y-1 px-2">
         <Key tone={tone} label={primary} />
         <Key tone="var(--color-seed)" label="selected seed" />
         <Key tone={tone} label="10–90% of seeds" block />
-        {compare.map((c) => <Key key={c.key} tone={c.tone} label={`${c.label} average`} />)}
+        {compare.map((c) => <Key key={c.key} tone={c.tone} label={text ? c.label : `${c.label} ${summary}`} />)}
       </div>
-      <Plot label="Reward per step" height={188} spec={spec} yLabel="reward / step" playhead seek={seek} />
+      <Plot label={heading} height={text ? 160 : 188} spec={spec} yLabel={text ? 'bits / byte' : 'reward / step'} xLabel={text ? 'bytes seen' : 'steps'} playhead seek={seek} />
+      {text && <TextDetails stage={stage} runId={runId} policy={policy} seed={seed} />}
       <div className="flex items-center gap-2 px-2">
-        <span className="text-2xs uppercase tracking-label" title="lifetime reward per step · click to stage">Seeds</span>
-        <span className="font-mono text-xs text-ink-dim">{formatCount(rows.length)}</span>
+        {text ? (
+          <div className="flex items-baseline gap-2 text-2xs text-ink-dim" title="Full stream per seed · click to stage">
+            <span className="w-6 text-right">#</span><span className="w-10">Seed</span>
+            <span className="w-12 text-right">Bits/byte</span><span className="w-16 text-right">Perplexity</span>
+            <span>Online loss</span>
+          </div>
+        ) : <>
+          <span className="text-2xs uppercase tracking-label" title="lifetime reward per step · click to stage">Seeds</span>
+          <span className="font-mono text-xs text-ink-dim">{formatCount(rows.length)}</span>
+        </>}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto pr-1">
         {rows.map((row, rank) => (
@@ -159,7 +198,12 @@ export const RewardView = memo(function RewardView({ stage, runId, envId, seed, 
           >
             <span className="w-6 text-right font-mono text-xs text-ink-dim">{rank + 1}</span>
             <span className={`w-10 font-mono text-xs ${row.seed === seed ? 'text-seed' : ''}`}>{row.seed}</span>
-            <span className={`w-16 text-right font-mono text-xs tabular-nums ${row.rate === null ? 'text-ink-faint' : row.rate > 0 ? 'text-good' : 'text-bad'}`}>{formatSigned(row.rate)}</span>
+            {text
+              ? <span className="flex shrink-0 justify-end gap-2 text-right font-mono text-xs tabular-nums">
+                  <span className="w-12">{row.rate === null ? '—' : bitsPerByte(row.rate, 1).toFixed(3)}</span>
+                  <span className="w-16">{row.rate === null ? '—' : formatBytePerplexity(bitsPerByte(row.rate, 1))}</span>
+                </span>
+              : <span className={`w-16 text-right font-mono text-xs tabular-nums ${row.rate === null ? 'text-ink-faint' : row.rate > 0 ? 'text-good' : 'text-bad'}`}>{formatSigned(row.rate)}</span>}
             <Spark path={row.spark} stroke={row.death !== null ? 'var(--color-crit)' : row.seed === seed ? 'var(--color-seed)' : tone} xMax={last} seed={row.seed} seek={seek} />
             {row.death !== null && (
               <span className="rounded-sm border border-crit/40 bg-crit/10 px-1 font-mono text-2xs leading-4 text-crit" title={`diverged at step ${formatCount(row.death)}`}>diverged</span>

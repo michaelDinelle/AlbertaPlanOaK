@@ -7,13 +7,17 @@ import type { Tick } from './recording';
 import { TOKENS } from '@kit/tokens';
 import type { FrameState, FrameUpdate, LegendSpec, SceneContext, SceneModule, SceneSize } from '@kit/types';
 import { EMPTY_EVENT_STREAM, type EnvGeometry, type SimEvent } from '@sim/types';
+import { nextEvent } from '@sim/events';
 import type { EnvDescriptor } from '../data/envs';
 import type { Policy } from '../data/layout';
+import { textComplete, textProgress, type TextFrame } from '../data/textInference';
+import { TextReplay, textUpdate } from './text';
 import { sceneOf } from '../scenes/table';
 import { EMPTY_STAGE, patch, setStage, store } from '../store';
 import { openTape, requestInitGeometry, type Tape } from './tape';
 
 export interface Target {
+  selectionId: string;
   runId: string;
   policy: Policy;
   environment: EnvDescriptor;
@@ -37,6 +41,10 @@ export interface Stage {
   setSpeed(speed: number): void;
   seekStep(step: number, dragging?: boolean): void;
   stepBy(delta: number): void;
+  textFrame(): TextFrame | undefined;
+  clearText(): void;
+  writeFromHere(): void;
+  nextEvent(type: SimEvent['type']): number | undefined;
   setDebug(on: boolean): void;
   legend(): LegendSpec | null;
   resetCamera(): void;
@@ -148,7 +156,7 @@ export function mountStage(container: HTMLElement): Stage {
   renderer.shadowMap.type = THREE.PCFShadowMap;
 
   let target: Target | null = null;
-  let recording: Tape | null = null;
+  let recording: Tape | TextReplay | null = null;
   let scene: SceneModule | null = null;
   let composer: ComposerHandle | null = null;
   let generation = 0;
@@ -262,6 +270,10 @@ export function mountStage(container: HTMLElement): Stage {
     } else {
       dragDecodedAnchor = -1;
       bufferingSince = 0;
+    }
+    if (recording instanceof TextReplay) {
+      position = Math.floor(position);
+      scene?.clearReplay?.(true);
     }
     recording.seek(position, activeDrag);
     awaitingFrame = !activeDrag && !recording.hasFrame(position);
@@ -446,7 +458,7 @@ export function mountStage(container: HTMLElement): Stage {
     }
   };
 
-  const buildScene = async (source: Tape): Promise<void> => {
+  const buildScene = async (source: Tape | TextReplay): Promise<void> => {
     if (source.geometry === null || recording !== source) return;
     const key = cacheKeyFor(source.environment.envId, source.seed, source.geometry);
     if (buildingKey === key || (sceneKey === key && sceneMatchesTarget)) return;
@@ -529,6 +541,24 @@ export function mountStage(container: HTMLElement): Stage {
     const dt = lastWall === 0 ? 0 : Math.min(0.1, (now - lastWall) / 1000);
     lastWall = now;
     const source = recording, controlHz = scene.controlHz;
+    if (source instanceof TextReplay) {
+      const current = source.frame;
+      if (playing && current && textComplete(current)) {
+        playing = false;
+        patch({ playing: false });
+      }
+      if (playing && !dragging && !document.hidden) source.advance(dt * speed * controlHz);
+      if (current) seconds = (current.origin + textProgress(current)) / controlHz;
+      scene.update(textUpdate(current, position, controlHz, dt));
+      composer.setBloomPulse(0);
+      updateGlass();
+      composer.render();
+      frame.step = frame.requestedStep = position;
+      frame.loadedSteps = loadedSteps;
+      frame.simTime = seconds;
+      for (const listener of frameListeners) listener(frame);
+      return;
+    }
     source.follow(position);
     if (!dragging) {
       const curStep = Math.floor(position);
@@ -632,7 +662,7 @@ export function mountStage(container: HTMLElement): Stage {
 
   return {
     setTarget(next) {
-      if (target !== null && next !== null && target.runId === next.runId && target.policy === next.policy && target.lane === next.lane && target.hash === next.hash && recording?.error === null && broken === null) return;
+      if (target !== null && next !== null && target.selectionId === next.selectionId && target.runId === next.runId && target.policy === next.policy && target.lane === next.lane && target.hash === next.hash && recording?.error === null && broken === null) return;
       prewarmEpoch++;
       prewarmQueue.length = 0;
       if (prewarmTimer !== null) {
@@ -640,6 +670,7 @@ export function mountStage(container: HTMLElement): Stage {
         prewarmTimer = null;
       }
       const sameEnvironment = target?.environment.envId === next?.environment.envId;
+      scene?.clearReplay?.(sameEnvironment && target?.seed === next?.seed);
       if (recording !== null) { recording.onChange = () => {}; recording.drop(); recording = null; }
       clearPendingStatus();
       target = next; broken = null; dragging = false; resetCursor(); lastWall = 0;
@@ -651,11 +682,11 @@ export function mountStage(container: HTMLElement): Stage {
         return;
       }
       const initialStep = sameEnvironment ? Math.floor(position) : 0;
-      let opened: Tape;
-      try { opened = openTape(next.runId, next.lane, next.environment, next.seed, next.horizon, next.hash, next.policy, initialStep); }
+      let opened: Tape | TextReplay;
+      try { opened = next.environment.envId === 'Text' ? new TextReplay(next) : openTape(next.runId, next.lane, next.environment, next.seed, next.horizon, next.hash, next.policy, initialStep); }
       catch (error) { failStage(`Could not open ${next.environment.envId}`, error); return; }
       recording = opened;
-      const slots = opened.decoder.slots;
+      const slots = opened instanceof TextReplay ? 0 : opened.decoder.slots;
       state = frameState(slots); previous = frameState(slots); update.state = state;
       scratchA = new Float32Array(slots); scratchB = new Float32Array(slots); scratchPose = new Float32Array(slots);
 
@@ -684,6 +715,7 @@ export function mountStage(container: HTMLElement): Stage {
 
       opened.onChange = () => {
         if (recording !== opened) return;
+        if (opened instanceof TextReplay && opened.frame) position = opened.frame.cursor;
         publish();
         if (opened.error === null && opened.geometry !== null) {
           void buildScene(opened).catch(error => { if (recording === opened) { buildingKey = null; failStage('Scene initialization failed', error); } });
@@ -695,10 +727,35 @@ export function mountStage(container: HTMLElement): Stage {
       publish();
     },
     play() { playing = true; },
-    pause() { playing = false; },
+    pause() {
+      playing = false;
+      if (recording instanceof TextReplay) recording.pause();
+    },
     setSpeed(next) { speed = next; },
     seekStep: (step, activeDrag = false) => seekPosition(step, activeDrag),
-    stepBy: (delta) => seekPosition(Math.floor(position) + delta, false),
+    stepBy(delta) {
+      if (recording instanceof TextReplay && recording.frame && delta > 0) recording.step(delta);
+      else seekPosition(Math.floor(position) + delta, false);
+    },
+    textFrame: () => recording instanceof TextReplay ? recording.frame : undefined,
+    clearText() {
+      if (!(recording instanceof TextReplay)) return;
+      recording.drop();
+      recording = null;
+      scene?.clearReplay?.(false);
+      composer?.render();
+      for (const listener of frameListeners) listener(frame);
+      clearPendingStatus();
+      setStage(EMPTY_STAGE);
+    },
+    writeFromHere() {
+      if (!(recording instanceof TextReplay) || !recording.frame) return;
+      seekPosition(position);
+      patch({ playing: true });
+    },
+    nextEvent: type => recording instanceof TextReplay
+      ? type === 'cue' ? recording.frame?.nextRule ?? undefined : undefined
+      : recording ? nextEvent(recording.events, type, Math.floor(position)) : undefined,
     setDebug(on) {
       debug = on;
       scene?.setDebug(on);

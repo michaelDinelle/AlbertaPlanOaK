@@ -11,12 +11,14 @@
 #include <unistd.h>
 #include "geometry.h"
 #include "lane.h"
+#include "envs/inference.h"
 #include "../.build/catalog.h"
 
 _Static_assert(OAK_LANES == 1u, "");
 
 typedef struct {
     uint32_t policy, steps, firstSeed, seeds, windows, laneCount, stateWords, maxExtraWords;
+    const char *audit;
     size_t cacheLine;
     Lane *lanes;
     const EnvSpec **specs;
@@ -26,6 +28,10 @@ typedef struct {
 } Run;
 
 static const char *POLICY_NAMES[POLICY_COUNT] = { "oak", "ppo", "random", "oracle" };
+static const char *controlName;
+static uint64_t laneCpuNs[OAK_ENV_TABLE_MAX * OAK_ENV_SEEDS];
+static const char *cacheFrom;
+static uint32_t cachedCount, cachedStride;
 
 static volatile sig_atomic_t pausing;
 static struct timespec pausedAt;
@@ -65,6 +71,7 @@ static void die(const char *message) {
 
 static uint32_t policyNamed(const char *name) {
     for (uint32_t p = 0u; p < POLICY_COUNT; p++) if (strcmp(POLICY_NAMES[p], name) == 0) return p;
+    if (catalogControl(name)) { controlName = name; return POLICY_ORACLE; }
     die("unknown policy");
     return 0u;
 }
@@ -80,6 +87,8 @@ static void allocateRun(Run *run, int sharedExtra) {
     uint32_t maxExtra = 0u;
     for (uint32_t i = 0u; i < run->laneCount; i++) {
         uint32_t ew = run->specs[i] ? env_extraWords(run->lanes[i].env, run->steps) : 0u;
+        if (ew && run->policy == POLICY_ORACLE && !controlName && !strcmp(run->specs[i]->family, "text"))
+            run->stateWords = ((textStateWords(run->lanes[i].env, run->policy) + wordsPerLine - 1u) / wordsPerLine) * wordsPerLine;
         run->lanes[i].extraOffset = sharedExtra ? (uint32_t)extraTotal : ew;
         extraTotal += ew;
         if (ew > maxExtra) maxExtra = ew;
@@ -102,20 +111,31 @@ static uint32_t *laneBuffer(const Run *run, size_t words) {
     return buf;
 }
 
+static void textAuditLane(Run *run, uint32_t laneIndex, TextPath *p, Lane *l, uint32_t *extra, const float *shared, float *sums);
+
 static void runLane(Run *run, uint32_t laneIndex, uint32_t *state, uint32_t *extra, float *localSum) {
     uint32_t lane = 0u;
     Lane working = run->lanes[laneIndex];
     Lane *l = &working;
     uint32_t ew = l->extraOffset;
+    if (run->audit && run->stateWords) memset(state, 0, (size_t)run->stateWords * sizeof *state);
     if (ew) memset(extra, 0, (size_t)ew * sizeof(uint32_t));
     const float *shared = run->shared + env_sharedOffset(l->env);
     float ctrl[OAK_ENV_ACT_MAX];
     lane_init(l, lane, run->steps, state, extra, shared, run->policy);
-    for (uint32_t window = 0u; window < run->windows; window++) {
+    int peer = !strcmp(run->specs[laneIndex]->family, "text") && (!controlName || !strcmp(controlName,"previous"));
+    TextPath p = {0};
+    if (peer) p = textPath(l, run->policy, state, extra, shared, controlName != NULL, NULL);
+    if (run->audit) {
+        if (!peer || controlName) die("Expected a replay policy");
+        textAuditLane(run, laneIndex, &p, l, extra, shared, localSum);
+    } else for (uint32_t window = 0u; window < run->windows; window++) {
         uint32_t end = (window + 1u) * OAK_WINDOW < run->steps ? (window + 1u) * OAK_WINDOW : run->steps;
-        lane_window(l, lane, state, extra, shared, run->policy, end, ctrl);
+        if (peer) textWindow(&p, l, extra, shared, end);
+        else lane_window(l, lane, state, extra, shared, run->policy, end, ctrl);
         localSum[window] = l->tally.sum;
     }
+    if (peer && p.received != (uint64_t)run->steps*TEXT_FACTORS) die("Missing policy transitions");
     for (uint32_t window = 0u; window < run->windows; window++)
         run->rewardSum[(size_t)window * run->laneCount + laneIndex] = localSum[window];
     run->lanes[laneIndex] = working;
@@ -130,7 +150,10 @@ static __attribute__((no_stack_protector)) void *worker(void *arg) {
     for (;;) {
         uint32_t slot = atomic_fetch_add_explicit(&run->next, 1u, memory_order_relaxed);
         if (slot >= run->laneCount) break;
+        if (run->order[slot] < cachedCount && run->order[slot] % OAK_ENV_SEEDS) continue;
+        uint64_t begin = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
         runLane(run, run->order[slot], state, extra, localSum);
+        laneCpuNs[run->order[slot]] = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - begin;
     }
     free(localSum);
     free(extra);
@@ -151,19 +174,74 @@ static void writeMeta(const char *root, Run *run, const char *started, const cha
     FILE *f = fopen(path, "w");
     if (!f) die("cannot write meta.json");
     fprintf(f, "{\n \"batch\": %u,\n \"steps\": %u,\n \"window\": %u,\n \"policy\": \"%s\",\n \"startedAt\": \"%s\",\n",
-            run->laneCount, run->steps, OAK_WINDOW, POLICY_NAMES[run->policy], started);
-    if (finished) fprintf(f, " \"finishedAt\": \"%s\",\n \"stepsPerSecond\": %.3f,\n", finished, stepsPerSecond);
+            run->laneCount, run->steps, OAK_WINDOW, controlName ? controlName : POLICY_NAMES[run->policy], started);
+    if (finished) {
+        fprintf(f, " \"finishedAt\": \"%s\",\n", finished);
+        if (cacheFrom) fprintf(f, " \"stepsPerSecond\": null,\n \"cacheFrom\": \"%s\",\n \"cachedCount\": %u,\n \"rechecked\": %u,\n",
+                               cacheFrom, cachedCount, cachedCount / OAK_ENV_SEEDS);
+        else fprintf(f, " \"stepsPerSecond\": %.3f,\n", stepsPerSecond);
+    }
+    if (finished) {
+        fprintf(f, " \"laneCpuNs\": [");
+        for (uint32_t i = 0u; i < run->laneCount; i++) fprintf(f, "%s%llu", i ? ", " : "", (unsigned long long)laneCpuNs[i]);
+        fprintf(f, "],\n");
+    }
     fprintf(f, " \"seeds\": [");
     for (uint32_t i = 0u; i < run->laneCount; i++) fprintf(f, "%s%u", i ? ", " : "", run->lanes[i].seed);
     fprintf(f, "],\n \"envSchedule\": [\n");
     for (uint32_t i = 0u; i < run->laneCount; i += run->seeds) {
         const EnvSpec *env = run->specs[i];
-        fprintf(f, "  {\"envId\": \"%s\", \"seedStart\": %u, \"seedEnd\": %u, \"obs\": %u, \"actions\": %u, \"box\": %u}%s\n",
-                env->name, run->lanes[i].seed, run->lanes[i].seed + run->seeds - 1u, env->obs, env->actions, env->box,
-                i + run->seeds < run->laneCount ? "," : "");
+        fprintf(f, "  {\"envId\": \"%s\", \"seedStart\": %u, \"seedEnd\": %u, \"obs\": %u, \"actions\": %u, \"box\": %u",
+                env->name, run->lanes[i].seed, run->lanes[i].seed + run->seeds - 1u, env->obs, env->actions, env->box);
+        if (finished) catalogReport(f, env, run->lanes + i, run->seeds);
+        fprintf(f, "}%s\n", i + run->seeds < run->laneCount ? "," : "");
     }
     fprintf(f, " ]\n}\n");
     fclose(f);
+}
+
+static int cacheRequest(int argc, char **argv, int rootArg, const Run *run) {
+    if (argc <= rootArg + 1 || strcmp(argv[rootArg + 1], "--extend")) return argc;
+    if (argc != rootArg + 3 || run->policy != POLICY_OAK || run->firstSeed || run->seeds != OAK_ENV_SEEDS ||
+        OAK_ENV_TABLE_COUNT < 2) die("invalid fleet extension");
+    cacheFrom = argv[rootArg + 2];
+    const char *id = !strncmp(cacheFrom, "history/blocks/", 15) ? cacheFrom+15 : cacheFrom;
+    if (strlen(id) != 40 || strspn(id, "0123456789abcdef") != 40) die("invalid recording id");
+    cachedCount = (OAK_ENV_TABLE_COUNT - 1u) * OAK_ENV_SEEDS;
+    cachedStride = cachedCount + (id != cacheFrom ? OAK_ENV_SEEDS : 0u);
+    return rootArg + 1;
+}
+
+static void readCached(Run *run) {
+    if (!cacheFrom) return;
+    if (run->laneCount != cachedCount + OAK_ENV_SEEDS) die("incomplete extension");
+    const char *names[] = {"hash.u64", "health.u32", "series/rewardSum.f32"};
+    for (size_t k = 0; k < sizeof names / sizeof *names; k++) {
+        char filename[256];
+        snprintf(filename, sizeof filename, ".oak-benchmarks/%s/%s", cacheFrom, names[k]);
+        FILE *f = fopen(filename, "rb");
+        if (!f) die("missing lane cache");
+        size_t width = k ? sizeof(uint32_t) : sizeof(uint64_t);
+        struct stat st;
+        if (fstat(fileno(f), &st) || (size_t)st.st_size != width * cachedStride * (k == 2 ? run->windows : 1u))
+            die("invalid cache size");
+        if (k == 2) {
+            for (uint32_t j = 0; j < run->windows; j++)
+                if (fread(run->rewardSum + (size_t)j * run->laneCount, sizeof(float), cachedCount, f) != cachedCount ||
+                    fseeko(f, (cachedStride - cachedCount)*width, SEEK_CUR))
+                    die("incomplete cached sums");
+        } else {
+            for (uint32_t i = 0; i < cachedCount; i++) {
+                LaneTally *t = &run->lanes[i].tally;
+                if (!k) {
+                    if (fread(&t->hash, sizeof t->hash, 1, f) != 1) die("missing cached hash");
+                } else if (fread(&t->health, sizeof t->health, 1, f) != 1 || t->health != OAK_HEALTH_ALIVE)
+                    die("invalid cached lane");
+            }
+            if (fseeko(f, (cachedStride-cachedCount)*width, SEEK_CUR)) die("cached stride mismatch");
+        }
+        if (fgetc(f) != EOF || ferror(f) || fclose(f)) die("lane cache schedule mismatch");
+    }
 }
 
 static void writeFile(const char *root, const char *name, const void *data, size_t bytes) {
@@ -192,6 +270,7 @@ static void scheduleLanes(Run *run, const EnvSpec *const *envs, uint32_t envCoun
     uint32_t lane = 0u;
     for (uint32_t e = 0u; e < envCount; e++) {
         uint32_t cost = (envs[e]->obs + 8u) * (envs[e]->actions + 2u) * (envs[e]->box ? 4u : 3u) + envs[e]->words * 32u;
+        if (!strcmp(envs[e]->family, "text")) cost *= TEXT_FACTORS;
         for (uint32_t s = 0u; s < run->seeds; s++, lane++) {
             run->lanes[lane].env = envs[e]->id;
             run->lanes[lane].seed = envs[e]->seedStart + run->firstSeed + s;
@@ -202,6 +281,24 @@ static void scheduleLanes(Run *run, const EnvSpec *const *envs, uint32_t envCoun
     qsort(ord, run->laneCount, sizeof(LaneOrder), cmpLaneOrder);
     for (uint32_t i = 0u; i < run->laneCount; i++) run->order[i] = ord[i].idx;
     free(ord);
+}
+
+static double drive(Run *run) {
+    long cores = sysconf(_SC_NPROCESSORS_ONLN);
+    if (cores < 1) cores = 1;
+    pthread_t *threads = calloc((size_t)cores, sizeof(pthread_t));
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INITIATED, 0);
+    signal(SIGTSTP, onPause);
+    signal(SIGCONT, onResume);
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (long i = 0; i < cores; i++) pthread_create(&threads[i], &attr, worker, run);
+    pthread_attr_destroy(&attr);
+    for (long i = 0; i < cores; i++) pthread_join(threads[i], 0);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    return secondsBetween(&t0, &t1) - pausedSeconds;
 }
 
 static int record(int argc, char **argv, uint32_t firstSeed, uint32_t seeds, int rootArg) {
@@ -215,6 +312,7 @@ static int record(int argc, char **argv, uint32_t firstSeed, uint32_t seeds, int
     long steps = atol(argv[3]);
     if (steps <= 0 || steps > 0xffffffffL) die("steps out of range");
     run.steps = (uint32_t)steps;
+    argc = cacheRequest(argc, argv, rootArg, &run);
     const char *root = argv[rootArg];
     struct stat st;
     if (stat(root, &st) == 0) die("recording already exists");
@@ -232,27 +330,14 @@ static int record(int argc, char **argv, uint32_t firstSeed, uint32_t seeds, int
     }
     scheduleLanes(&run, envs, envCount);
     allocateRun(&run, 0);
+    readCached(&run);
     char started[32], finished[32];
     timestamp(started, sizeof started);
     char series[4096];
     snprintf(series, sizeof series, "%s/series", root);
     if (mkdir(root, 0755) != 0 || mkdir(series, 0755) != 0) die("cannot create recording directory");
     writeMeta(root, &run, started, 0, 0.0);
-    long cores = sysconf(_SC_NPROCESSORS_ONLN);
-    if (cores < 1) cores = 1;
-    pthread_t *threads = calloc((size_t)cores, sizeof(pthread_t));
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INITIATED, 0);
-    signal(SIGTSTP, onPause);
-    signal(SIGCONT, onResume);
-    struct timespec t0, t1;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
-    for (long i = 0; i < cores; i++) pthread_create(&threads[i], &attr, worker, &run);
-    pthread_attr_destroy(&attr);
-    for (long i = 0; i < cores; i++) pthread_join(threads[i], 0);
-    clock_gettime(CLOCK_MONOTONIC, &t1);
-    double seconds = secondsBetween(&t0, &t1) - pausedSeconds;
+    double seconds = drive(&run);
     uint32_t *ends = calloc(run.windows, sizeof(uint32_t));
     uint64_t *hash = calloc(run.laneCount, sizeof(uint64_t));
     uint32_t *health = calloc(run.laneCount, sizeof(uint32_t));
@@ -263,9 +348,10 @@ static int record(int argc, char **argv, uint32_t firstSeed, uint32_t seeds, int
     writeFile(root, "hash.u64", hash, run.laneCount * sizeof(uint64_t));
     writeFile(root, "health.u32", health, run.laneCount * sizeof(uint32_t));
     timestamp(finished, sizeof finished);
-    double stepsPerSecond = (double)run.steps * (double)run.laneCount / seconds;
+    double stepsPerSecond = cacheFrom ? 0.0 : (double)run.steps * (double)run.laneCount / seconds;
     writeMeta(root, &run, started, finished, stepsPerSecond);
-    printf("%u lanes x %u steps in %.1f s: %.0f steps/s\n", run.laneCount, run.steps, seconds, stepsPerSecond);
+    if (cacheFrom) printf("Extended %s to %u lanes, %.1f s of new work\n", cacheFrom, run.laneCount, seconds);
+    else printf("%u lanes x %u steps in %.1f s: %.0f steps/s\n", run.laneCount, run.steps, seconds, stepsPerSecond);
     return 0;
 }
 
@@ -301,12 +387,7 @@ static void replayFrame(const EnvSpec *spec, const Lane *lane, const uint32_t *e
     replayWrite(row, at * sizeof(uint32_t));
 }
 
-static int replay(int argc, char **argv) {
-    if (argc != 4) die("usage: oak replay <recording> <lane>");
-    const char *root = argv[2];
-    char *end;
-    long laneIndex = strtol(argv[3], &end, 10);
-    if (*end || laneIndex < 0 || laneIndex > 0xffffffffL) die("lane out of range");
+static char *recordedMeta(const char *root) {
     char path[4096];
     snprintf(path, sizeof path, "%s/meta.json", root);
     FILE *f = fopen(path, "r");
@@ -318,11 +399,34 @@ static int replay(int argc, char **argv) {
     char *meta = calloc((size_t)size + 1u, 1u);
     if (!meta || fread(meta, 1u, (size_t)size, f) != (size_t)size) die("short metadata read");
     fclose(f);
+    metaField(meta, "\"finishedAt\"");
+    return meta;
+}
+
+static void compareReplay(const char *root, const char *name, size_t offset, size_t bytes, const void *data) {
+    char path[4096];
+    snprintf(path, sizeof path, "%s/%s", root, name);
+    FILE *f = fopen(path, "rb");
+    void *saved = malloc(bytes);
+    if (!saved || !f || fseeko(f, offset, SEEK_SET) || fread(saved, 1, bytes, f) != bytes ||
+        memcmp(saved, data, bytes) || fclose(f)) die("diagnostic replay differs from recording");
+    free(saved);
+}
+
+#include "envs/text/service.h"
+
+static int replay(int argc, char **argv) {
+    if (argc == 5 && !strcmp(argv[2], "inference")) return replayInference(argv[3], argv[4]);
+    if (argc != 4) die("usage: oak replay <recording> <lane>");
+    const char *root = argv[2];
+    char *end, path[4096];
+    long laneIndex = strtol(argv[3], &end, 10);
+    if (*end || laneIndex < 0 || laneIndex > 0xffffffffL) die("lane out of range");
+    char *meta = recordedMeta(root);
     char policyName[32];
     Run run = {0};
     if (sscanf(metaField(meta, "\"steps\""), "\"steps\": %u", &run.steps) != 1 || !run.steps || run.steps == 0xffffffffu) die("invalid horizon");
     if (sscanf(metaField(meta, "\"policy\""), "\"policy\": \"%31[^\"]\"", policyName) != 1) die("invalid policy");
-    metaField(meta, "\"finishedAt\"");
     run.policy = policyNamed(policyName);
     const EnvSpec *spec = 0;
     uint32_t seed = 0u, base = 0u;
@@ -339,6 +443,7 @@ static int replay(int argc, char **argv) {
         base += count;
     }
     if (!spec) die("lane environment is not in the table");
+    if (!strcmp(spec->family, "text")) die("Use oak text <recording> <seed>");
     free(meta);
     snprintf(path, sizeof path, "%s/hash.u64", root);
     FILE *h = fopen(path, "rb");
@@ -395,6 +500,7 @@ static int replay(int argc, char **argv) {
 int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "record") == 0) return record(argc, argv, 0u, OAK_ENV_SEEDS, 4);
     if (argc == 7 && strcmp(argv[1], "try") == 0) return record(argc, argv, (uint32_t)atol(argv[4]), (uint32_t)atol(argv[5]), 6);
+    if (argc == 4 && !strcmp(argv[1], "text")) return textService(argv[2], argv[3]);
     if (argc >= 2 && strcmp(argv[1], "replay") == 0) return replay(argc, argv);
     if (argc == 2 && strcmp(argv[1], "envs") == 0) {
         env_checkTable();
@@ -406,6 +512,6 @@ int main(int argc, char **argv) {
         puts("]");
         return 0;
     }
-    die("usage: oak record oak|ppo|random|oracle <steps> <root> [env...] | oak try oak|ppo|random|oracle <steps> <first seed> <seeds> <root> | oak replay <recording> <lane> | oak envs");
+    die("usage: oak record oak|ppo|random|oracle <steps> <root> [env...] | oak try oak|ppo|random|oracle <steps> <first seed> <seeds> <root> | oak replay <recording> <lane> | oak text <recording> <seed> | oak envs");
     return 1;
 }

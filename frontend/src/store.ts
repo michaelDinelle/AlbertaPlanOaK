@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
-import type { EnvDescriptor } from './data/envs';
-import type { Policy, Recording, RunIndexEntry } from './data/layout';
+import { isTextStream, type EnvDescriptor } from './data/envs';
+import { POLICIES, type Policy, type Recording, type RunIndexEntry } from './data/layout';
 
 export type Panel = 'reward' | 'standings' | 'health';
 
@@ -31,6 +31,7 @@ export interface State {
 
 const link = new URLSearchParams(location.search);
 let linkedStep = link.has('step') ? Number(link.get('step')) : null;
+if (!Number.isSafeInteger(linkedStep)) linkedStep = null;
 
 export function takeLinkedStep(): number | null {
   const step = linkedStep;
@@ -42,13 +43,13 @@ let value: State = {
   runs: null,
   catalog: [],
   recordings: {},
-  runId: null,
-  policy: 'oak',
+  runId: link.get('run'),
+  policy: POLICIES.find(p => p === link.get('policy')) ?? 'oak',
   envId: link.get('env'),
   seed: link.has('seed') ? Number(link.get('seed')) : null,
   panel: 'reward',
-  panelOpen: true,
-  playing: linkedStep === null,
+  panelOpen: link.get('panel') !== '0',
+  playing: linkedStep === null || link.get('play') === '1',
   speed: 1,
   debug: link.get('debug') === '1',
   stage: EMPTY_STAGE,
@@ -69,10 +70,11 @@ export function patch(part: Partial<State>): void {
 
 export const store = { get, use: <T = State>(select: (state: State) => T = (state) => state as unknown as T): T => useSyncExternalStore(subscribe, () => select(value)) };
 
-export const selectRun = (runId: string): void => patch({ runId, seed: null });
+export const selectRun = (runId: string): void => patch({ runId, seed: null, catalog: [] });
 export const selectEnv = (envId: string): void => patch({ envId, seed: null });
 export const selectSeed = (seed: number | null): void => patch({ seed });
 export const selectPolicy = (policy: Policy): void => patch({ policy });
+export const stepJump = (s: State): number => isTextStream(s.envId) ? 1 : 20;
 export const SPEEDS = [1, 4, 16, 64, 256, 1024];
 export const cycleSpeed = (): void => patch({ speed: SPEEDS[(SPEEDS.indexOf(value.speed) + 1) % SPEEDS.length] ?? 1 });
 export const setStage = (stage: Partial<StageMeta>): void => {

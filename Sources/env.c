@@ -84,9 +84,10 @@
     F(tiger, decision, noShared, noView) \
     F(tracking, control, noShared, noView) \
     F(umbrella, memory, noShared, noView) \
-    F(walkbet, prediction, walkbet_shared, noView)
+    F(walkbet, prediction, walkbet_shared, noView) \
+    F(text, prediction, text_shared, noView)
 
-#define OAK_ENV_LIST(X) \
+#define OAK_ENV_ROWS(X) \
     X(ACCESS_FIXED, access, 0u, "AccessControl-cont-v0", 6u, 2u, 0u, 6144u, 2u, access_extraWords) \
     X(ACCESS_DRIFT, access, 1u, "AccessControl-drift-cont-v0", 6u, 2u, 0u, 6208u, 2u, access_extraWords) \
     X(ACROBOT, acrobot, 0u, "Acrobot-cont-v0", 7u, 3u, 0u, 256u, 4u, acrobot_extraWords) \
@@ -333,6 +334,10 @@
     X(WALKBET_FIXED, walkbet, 0u, "WalkBet-cont-v0", 2u, 2u, 0u, 7040u, 1u, walkbet_extraWords) \
     X(WALKBET_DRIFT, walkbet, 1u, "WalkBet-drift-cont-v0", 2u, 2u, 0u, 7104u, 1u, walkbet_extraWords)
 
+#define OAK_ENV_LIST(X) \
+    OAK_ENV_ROWS(X) \
+    X(TEXT, text, 0u, "Text", 10u, 4u, 1u, 16000u, 22u, text_extraWords)
+
 #define OAK_FAMILY_PROTOTYPES(family, category, shared, view) \
     void family##_reset(uint32_t instance, uint32_t seed, uint32_t *words, uint32_t *extra, uint32_t steps); \
     float family##_step(uint32_t instance, uint32_t seed, uint32_t step, const float *ctrl, uint32_t *words, uint32_t *extra, float *obs, uint32_t *done, const float *shared); \
@@ -410,6 +415,7 @@ uint32_t subsetparity_extraWords(uint32_t instance, uint32_t steps);
 uint32_t supervised_extraWords(uint32_t instance, uint32_t steps);
 uint32_t taxi_extraWords(uint32_t instance, uint32_t steps);
 uint32_t tetris_extraWords(uint32_t instance, uint32_t steps);
+uint32_t text_extraWords(uint32_t instance, uint32_t steps);
 uint32_t tiger_extraWords(uint32_t instance, uint32_t steps);
 uint32_t tmaze_extraWords(uint32_t instance, uint32_t steps);
 uint32_t tracking_extraWords(uint32_t instance, uint32_t steps);
@@ -449,6 +455,7 @@ uint64_t quadrotor_shared(float *table);
 uint64_t relicfog_shared(float *table);
 uint64_t rware_shared(float *table);
 uint64_t sokoban_shared(float *table);
+uint64_t text_shared(float *table);
 uint64_t walkbet_shared(float *table);
 
 static inline uint32_t noExtra(uint32_t instance, uint32_t steps) { (void)instance; (void)steps; return 0u; }
@@ -466,9 +473,19 @@ void env_reset(uint32_t env, uint32_t seed, uint32_t *words, uint32_t *extra, ui
     switch (env) { OAK_ENV_LIST(OAK_ENV_RESET) default: return; }
 }
 
-float env_step(uint32_t env, uint32_t seed, uint32_t step, const float *ctrl, uint32_t *words, uint32_t *extra, float *obs, uint32_t *done, const float *shared) {
-#define OAK_ENV_STEP(sym, family, instance, name, obs_, actions, box, seedStart, words_, extra_) case ENV_##sym: return family##_step(instance, seed, step, ctrl, words, extra, obs, done, shared);
-    switch (env) { OAK_ENV_LIST(OAK_ENV_STEP) default: *done = 0u; return 0.0f; }
+typedef struct {
+    __typeof__(&env_step) step;
+    uint32_t instance;
+} Transition;
+
+#define OAK_ENV_STEP(sym, family, instance, name, obs_, actions, box, seedStart, words_, extra_) { family##_step, instance },
+static const Transition transitions[] = { OAK_ENV_LIST(OAK_ENV_STEP) };
+_Static_assert(sizeof transitions / sizeof *transitions == OAK_ENV_COUNT, "");
+
+__attribute__((always_inline)) float env_step(uint32_t env, uint32_t seed, uint32_t step, const float *ctrl, uint32_t *words, uint32_t *extra, float *obs, uint32_t *done, const float *shared) {
+    if (env >= OAK_ENV_COUNT) __builtin_trap();
+    const Transition *t = &transitions[env];
+    return t->step(t->instance, seed, step, ctrl, words, extra, obs, done, shared);
 }
 
 void env_observe(uint32_t env, uint32_t seed, const uint32_t *words, const uint32_t *extra, uint32_t step, float *obs, const float *shared) {
@@ -481,9 +498,11 @@ void env_oracle(uint32_t env, uint32_t seed, uint32_t step, const uint32_t *word
     switch (env) { OAK_ENV_LIST(OAK_ENV_ORACLE) default: return; }
 }
 
-uint32_t env_obs(uint32_t env) {
-#define OAK_ENV_OBS(sym, family, instance, name, obs, actions, box, seedStart, words_, extra) case ENV_##sym: return obs;
-    switch (env) { OAK_ENV_LIST(OAK_ENV_OBS) default: return 0u; }
+__attribute__((always_inline)) uint32_t env_obs(uint32_t env) {
+#define OAK_ENV_OBS(sym, family, instance, name, obs, actions, box, seedStart, words_, extra) obs,
+    static const uint32_t widths[] = { OAK_ENV_LIST(OAK_ENV_OBS) };
+    if (env >= OAK_ENV_COUNT) __builtin_trap();
+    return widths[env];
 }
 
 uint32_t env_actions(uint32_t env) {
@@ -540,7 +559,11 @@ uint32_t env_extraWords(uint32_t env, uint32_t steps) {
 #define OAK_ENV_SPEC(sym, family, instance, name_, obs_, actions_, box_, seedStart_, words_, extra) { name_, #family, CATEGORY_##family, instance, ENV_##sym, obs_, actions_, box_, seedStart_, words_ },
 static const EnvSpec TABLE[] = { OAK_ENV_LIST(OAK_ENV_SPEC) };
 
-const uint32_t OAK_ENV_TABLE_COUNT = sizeof TABLE / sizeof TABLE[0];
+#ifndef OAK_FLEET_COUNT
+#define OAK_FLEET_COUNT OAK_ENV_COUNT
+#endif
+_Static_assert(OAK_FLEET_COUNT > 0 && OAK_FLEET_COUNT <= OAK_ENV_COUNT, "");
+const uint32_t OAK_ENV_TABLE_COUNT = OAK_FLEET_COUNT;
 
 const EnvSpec *env_at(uint32_t index) { return &TABLE[index]; }
 

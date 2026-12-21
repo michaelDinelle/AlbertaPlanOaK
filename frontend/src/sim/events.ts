@@ -46,3 +46,12 @@ export function lastEvent(stream: EventStream, type: SimEvent['type'], step: num
   }
   return undefined;
 }
+
+export function nextEvent(stream: EventStream, type: SimEvent['type'], step: number): number | undefined {
+  const kind = SIM_EVENT_TYPES.indexOf(type);
+  for (let b = Math.floor((step + 1) / stream.blockFrames); b < stream.blocks.length; b++) {
+    const block = stream.blocks[b];
+    if (!block) return;
+    for (let i = 0; i < block.steps.length; i++) if (block.steps[i]! > step && block.kinds[i] === kind) return block.steps[i];
+  }
+}

@@ -216,6 +216,7 @@ static inline uint32x4_t vbicq_u32(uint32x4_t a, uint32x4_t b) { return a & ~b; 
 static inline uint64x2_t vbicq_u64(uint64x2_t a, uint64x2_t b) { return a & ~b; }
 static inline uint8x16_t vornq_u8(uint8x16_t a, uint8x16_t b) { return a | ~b; }
 static inline uint16x8_t vornq_u16(uint16x8_t a, uint16x8_t b) { return a | ~b; }
+static inline uint32x4_t vornq_u32(uint32x4_t a, uint32x4_t b) { return a | ~b; }
 static inline uint8x16_t vbslq_u8(uint8x16_t m, uint8x16_t a, uint8x16_t b) { return (a & m) | (b & ~m); }
 static inline uint16x8_t vbslq_u16(uint16x8_t m, uint16x8_t a, uint16x8_t b) { return (a & m) | (b & ~m); }
 static inline int32x4_t vbslq_s32(uint32x4_t m, int32x4_t a, int32x4_t b) { return (int32x4_t)(((uint32x4_t)a & m) | ((uint32x4_t)b & ~m)); }

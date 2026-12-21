@@ -137,20 +137,6 @@ static void ensure_shared_for(const EnvSpec *spec) {
     pthread_mutex_unlock(&g_sharedLock);
 }
 
-static void ensure_all_shared(void) {
-    pthread_mutex_lock(&g_sharedLock);
-    ensure_shared_alloc_locked();
-    for (uint32_t i = 0u; i < OAK_ENV_TABLE_COUNT; i++) {
-        if (g_sharedBuilt[i]) continue;
-        const EnvSpec *spec = env_at(i);
-        for (uint32_t j = 0u; j < OAK_ENV_TABLE_COUNT; j++) {
-            if (strcmp(env_at(j)->family, spec->family) == 0) g_sharedBuilt[j] = 1u;
-        }
-        env_buildShared(g_shared, &spec, 1u);
-    }
-    pthread_mutex_unlock(&g_sharedLock);
-}
-
 static void pack_frame(const EnvSpec *s, const float *shared, uint32_t controls, const Lane *l, const uint32_t *extra, const float *ctrl, uint32_t *dst) {
     uint32_t at = 0u;
     for (uint32_t k = 0u; k < s->words; k++) dst[at++] = l->words[k];
@@ -171,8 +157,10 @@ static void store_ckpt_at(const EnvSpec *s, uint32_t extraWords, uint8_t *dst, c
 }
 
 static void run_shared_job(const Job *job) {
-    ensure_all_shared();
-    uint64_t totalBytes = env_sharedWords() * sizeof(float);
+    const EnvSpec *spec = env_named(job->envName);
+    if (!spec) return;
+    ensure_shared_for(spec);
+    uint64_t totalBytes = oak_shared_bytes(spec);
     char tmpPath[1120];
     snprintf(tmpPath, sizeof tmpPath, "%s.tmp.%llu", job->outPath, (unsigned long long)next_seq());
     FILE *fp = fopen(tmpPath, "wb");
@@ -180,7 +168,7 @@ static void run_shared_job(const Job *job) {
         write_all(job->fd, "ERR open_failed\n", 16u);
         return;
     }
-    size_t wrote = fwrite(g_shared, 1, (size_t)totalBytes, fp);
+    size_t wrote = fwrite(g_shared + env_sharedOffset(spec->id), 1, (size_t)totalBytes, fp);
     int closed = fclose(fp);
     if (wrote != (size_t)totalBytes || closed != 0 || rename(tmpPath, job->outPath) != 0) {
         remove(tmpPath);
@@ -450,7 +438,7 @@ int main(int argc, char **argv) {
             job->fd = clientFd;
             if (strcmp(cmd, "SHARED") == 0) {
                 job->kind = JOB_SHARED;
-                if (sscanf(line, "%*d %*15s %1023s", job->outPath) != 1) {
+                if (sscanf(line, "%*d %*15s %127s %1023s", job->envName, job->outPath) != 2) {
                     close(clientFd);
                     free(job);
                     continue;

@@ -19,6 +19,6 @@ export async function fetchEnvSeries(id: string, envId: string): Promise<Float32
   return new Float32Array(await (await api(`/runs/${encodeURIComponent(id)}/env/${encodeURIComponent(envId)}`)).arrayBuffer());
 }
 
-export async function fetchCatalog(): Promise<EnvDescriptor[]> {
-  return (await api('/catalog')).json();
+export async function fetchCatalog(runId: string): Promise<EnvDescriptor[]> {
+  return (await api(`/catalog?run=${encodeURIComponent(runId)}`)).json();
 }

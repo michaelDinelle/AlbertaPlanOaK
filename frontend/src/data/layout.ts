@@ -35,6 +35,7 @@ export interface RunIndexEntry {
   steps: number;
   startedAt: string;
   inFlight: boolean;
+  textReady: boolean;
   policy: Policy;
   role: 'best' | null;
 }

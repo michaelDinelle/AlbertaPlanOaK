@@ -1,21 +1,19 @@
-import { recordedEnvironments } from './data/envs';
+import { environmentName, isTextStream, recordedEnvironments, type EnvDescriptor } from './data/envs';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
-import type { EnvDescriptor } from './data/envs';
 import { POLICIES, type Policy, type Recording, type RunIndexEntry } from './data/layout';
 import { fetchCatalog, fetchEnvSeries, fetchRuns, fetchSummary } from './data/oak';
-import { environmentName } from './data/envs';
 import { deliveredRate, envLanes, runEnvs } from './derive';
 import { formatDate, formatStep } from './format';
-import { BEST_TOKEN, POLICY_NAMES, POLICY_ORDER, POLICY_TOKENS } from './panels/charts';
+import { BEST_TOKEN, POLICY_NAMES, POLICY_TOKENS } from './panels/charts';
 import { EnvPicker } from './panels/EnvPicker';
 import { HealthView } from './panels/HealthView';
 import { AUTHOR_LINKS } from './panels/links';
-import { PlaybackBar, PolicySwitch } from './panels/PlaybackBar';
+import { TextActions, PlaybackBar, PolicySwitch } from './panels/PlaybackBar';
 import { RewardView, type Comparison } from './panels/RewardView';
 import { SceneLegend } from './panels/SceneLegend';
 import { StandingsView } from './panels/StandingsView';
 import { sceneOf } from './scenes/table';
-import { addRecording, cycleSpeed, fail, patch, selectEnv, selectRun, setEnvSeries, store, takeLinkedStep, type Panel } from './store';
+import { addRecording, cycleSpeed, fail, patch, selectEnv, selectRun, setEnvSeries, stepJump, store, takeLinkedStep, type Panel } from './store';
 import { boostBundle, bundleKey, prewarmBundles, type BundleRef } from './theater/tape';
 import { mountStage, type Stage } from './theater/stage';
 
@@ -63,8 +61,9 @@ export function App() {
   const stage = useRef<Stage | null>(null);
   const entry = s.runs?.find((run) => run.id === s.runId) ?? null;
   const run = s.runId === null ? null : s.recordings[s.runId] ?? null;
-  const bestId = s.runs?.find((candidate) => candidate.role === 'best')?.id;
-  const activeId = baselineId(run, s.policy, s.envId);
+  const bestId = s.runs?.find((candidate) => candidate.role === 'best' && s.envId !== null && candidate.envIds.includes(s.envId) && (!isTextStream(s.envId) || candidate.textReady))?.id;
+  const textBlocked = isTextStream(s.envId) && !entry?.textReady;
+  const activeId = textBlocked ? null : baselineId(run, s.policy, s.envId);
   const active = activeId === null ? null : s.recordings[activeId] ?? null;
   const activeMeta = active?.meta ?? null;
   const live = s.policy === 'oak' && entry?.inFlight === true;
@@ -73,8 +72,13 @@ export function App() {
   const environment = s.catalog.find(env => env.envId === s.envId);
   const allBaselineIds = useMemo(() => {
     if (run === null) return [];
-    return [...new Set(Object.values(run.baselines).flatMap(byEnv => Object.values(byEnv)))];
-  }, [run?.baselines]);
+    const ids = new Set<string>();
+    for (const envId of envs) for (const policy of POLICIES) {
+      const id = baselineId(run, policy, envId);
+      if (policy !== 'oak' && id !== null) ids.add(id);
+    }
+    return [...ids];
+  }, [run?.baselines, envs]);
   const referenced = useMemo(() => {
     if (run === null || s.envId === null) return [];
     return POLICIES.map(policy => baselineId(run, policy, s.envId)).filter((id): id is string => id !== null);
@@ -87,7 +91,7 @@ export function App() {
     }).join(',');
   }, [run?.baselines, s.envId, s.recordings]);
   const bestReady = bestId !== undefined && s.recordings[bestId] !== undefined;
-  const available = useMemo(() => Object.fromEntries(POLICIES.map((policy) => [policy, baselineId(run, policy, s.envId) !== null])) as Record<Policy, boolean>, [run?.baselines, s.envId]);
+  const available = useMemo(() => Object.fromEntries(POLICIES.map((policy) => [policy, baselineId(run, policy, s.envId) !== null])) as Partial<Record<Policy, boolean>>, [run?.baselines, s.envId]);
   const lanes = useMemo(() => (activeMeta === null || s.envId === null ? null : envLanes(activeMeta, s.envId)), [activeMeta, s.envId]);
   const seed = useMemo(() => {
     if (lanes === null || lanes.seeds.length === 0) return null;
@@ -97,7 +101,7 @@ export function App() {
   const compare = useMemo<Comparison[]>(() => {
     const recs = store.get().recordings;
     const out: Comparison[] = [];
-    for (const policy of POLICY_ORDER) {
+    for (const policy of POLICIES) {
       const id = baselineId(run, policy, s.envId);
       if (policy !== s.policy && id !== null && recs[id] !== undefined) out.push({ key: policy, label: POLICY_NAMES[policy], tone: POLICY_TOKENS[policy], runId: id });
     }
@@ -115,7 +119,6 @@ export function App() {
       }
     }, fail);
     void poll();
-    void fetchCatalog().then(catalog => patch({ catalog }), fail);
     const timer = setInterval(() => { void poll(); }, 5000);
     return () => clearInterval(timer);
   }, []);
@@ -127,6 +130,13 @@ export function App() {
   }, [s.runs, s.runId]);
 
   useEffect(() => {
+    if (s.runId === null) return;
+    let current = true;
+    void fetchCatalog(s.runId).then(catalog => { if (current) patch({ catalog }); }, error => { if (current) fail(error); });
+    return () => { current = false; };
+  }, [s.runId]);
+
+  useEffect(() => {
     for (const id of [s.runId, activeId, s.panelOpen && s.panel === 'reward' ? bestId : null, ...allBaselineIds, ...referenced]) {
       if (id !== null && id !== undefined) void ensure(id);
     }
@@ -136,7 +146,7 @@ export function App() {
     if (s.envId === null) return;
     const recs = store.get().recordings;
     for (const id of [s.runId, activeId, bestId, ...referenced]) {
-      if (id !== null && id !== undefined && recs[id] !== undefined) void ensureEnv(id, s.envId);
+      if (id && recs[id] && envLanes(recs[id].meta, s.envId).lanes.length) void ensureEnv(id, s.envId);
     }
   }, [s.envId, s.runId, activeId, bestId, referenced, envBaselinesReady, bestReady]);
 
@@ -169,12 +179,18 @@ export function App() {
     const currentRun = s.runId === null ? null : recs[s.runId] ?? null;
     const currentActive = activeId === null ? null : recs[activeId] ?? null;
     if (currentActive === null || environment === undefined || seed === null || lanes === null) {
+      stage.current?.clearText();
       return;
     }
     const lane = lanes.lanes[lanes.seeds.indexOf(seed)]!;
-    stage.current?.setTarget({ runId: currentActive.id, policy: s.policy, environment, seed, lane, horizon: currentActive.meta.steps, hash: currentActive.hash[lane]! });
+    stage.current?.setTarget({ selectionId: s.runId!, runId: currentActive.id, policy: s.policy, environment, seed, lane, horizon: currentActive.meta.steps, hash: currentActive.hash[lane]! });
+    const step = takeLinkedStep();
+    if (step !== null) stage.current?.seekStep(step);
+    if (store.get().playing) stage.current?.play();
+    if (isTextStream(environment.envId)) return;
     const jobs: BundleRef[] = [];
     const makeRef = (rec: Recording, envDesc: EnvDescriptor, policy: Policy, targetSeed: number): BundleRef | null => {
+      if (isTextStream(envDesc.envId)) return null;
       const info = envLanes(rec.meta, envDesc.envId);
       const idx = info.seeds.indexOf(targetSeed);
       if (idx < 0) return null;
@@ -241,12 +257,10 @@ export function App() {
       }
     }
     if (jobs.length > 0) prewarmBundles(jobs);
-    const step = takeLinkedStep();
-    if (step !== null) stage.current?.seekStep(step);
-    if (store.get().playing) stage.current?.play();
-  }, [activeId, activeMeta, s.policy, environment, seed, lanes, envBaselinesReady, environments]);
+  }, [s.runId, activeId, activeMeta, s.policy, environment, seed, lanes, envBaselinesReady, environments]);
 
   const boostTarget = useCallback((envDesc: EnvDescriptor, policy: Policy, targetSeed: number | null, immediate = false): void => {
+    if (isTextStream(envDesc.envId)) return;
     const currentRun = s.runId === null ? null : store.get().recordings[s.runId] ?? null;
     if (currentRun === null) return;
     const bId = baselineId(currentRun, policy, envDesc.envId);
@@ -291,7 +305,7 @@ export function App() {
     const bId = baselineId(currentRun, s.policy, envDesc.envId);
     if (bId !== null && bId !== currentRun.id) void ensure(bId).then(() => void ensureEnv(bId, envDesc.envId));
     const firstSeed = envLanes(currentRun.meta, envDesc.envId).seeds[0];
-    if (firstSeed !== undefined) stage.current?.prewarmScene(envDesc, firstSeed, currentRun.meta.steps);
+    if (firstSeed !== undefined && !isTextStream(envDesc.envId)) stage.current?.prewarmScene(envDesc, firstSeed, currentRun.meta.steps);
     boostTarget(envDesc, s.policy, null, false);
   }, [s.runId, s.policy, boostTarget]);
 
@@ -312,20 +326,21 @@ export function App() {
         if (next !== undefined) selectEnv(next.envId);
       };
       const cyclePolicy = (): void => {
-        const open = POLICY_ORDER.filter((p) => available[p]);
+        const open = POLICIES.filter((p) => available[p]);
         const next = open[(open.indexOf(state.policy) + 1) % open.length];
         if (next !== undefined) patch({ policy: next });
       };
+      const jump = stepJump(state) * (event.shiftKey ? 10 : 1);
       const actions: Record<string, () => void> = {
         ' ': () => patch({ playing: !state.playing }),
         k: () => patch({ playing: !state.playing }),
-        ArrowLeft: () => { patch({ playing: false }); stage.current?.stepBy(-20 * (event.shiftKey ? 10 : 1)); },
-        ArrowRight: () => { patch({ playing: false }); stage.current?.stepBy(20 * (event.shiftKey ? 10 : 1)); },
+        ArrowLeft: () => { patch({ playing: false }); stage.current?.stepBy(-jump); },
+        ArrowRight: () => { patch({ playing: false }); stage.current?.stepBy(jump); },
         '[': () => cycleEnv(-1),
         ']': () => cycleEnv(1),
         ',': () => cycleConfiguration(-1),
         '.': () => cycleConfiguration(1),
-        g: () => patch({ debug: !state.debug }),
+        g: () => patch({ debug: !state.debug, ...(isTextStream(state.envId) && !state.debug ? { panelOpen: true, panel: 'reward' } : {}) }),
         x: cycleSpeed,
         p: cyclePolicy,
         c: () => patch({ panelOpen: !state.panelOpen }),
@@ -346,11 +361,12 @@ export function App() {
   const notice = s.error
     ?? s.stage.note
     ?? (s.runs !== null && s.runId === null ? 'No run to show yet' : null)
-    ?? (s.policy !== 'oak' && run !== null && activeId === null ? `No recorded ${POLICY_NAMES[s.policy]} baseline for this environment` : null);
+    ?? (textBlocked && s.runs !== null ? 'No verified Text replay for this recording' : null)
+    ?? (!textBlocked && s.policy !== 'oak' && run !== null && activeId === null ? `No recorded ${POLICY_NAMES[s.policy]} baseline for this environment` : null);
 
   return (
-    <div className="fixed inset-0 overflow-hidden bg-ground">
-      {environment !== null && environment !== undefined && (s.stage.status === 'empty' || s.stage.status === 'loading') && (
+    <div data-text-stream={isTextStream(s.envId) || undefined} className="fixed inset-0 overflow-hidden bg-ground">
+      {environment !== null && environment !== undefined && !isTextStream(s.envId) && (s.stage.status === 'empty' || s.stage.status === 'loading') && (
         <img
           src={`/posters/${environmentName(environment)}.webp`}
           alt=""
@@ -360,14 +376,15 @@ export function App() {
       <div ref={host} className="absolute inset-0" />
       {notice !== null && (
         <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center p-6">
-          <div className="glass max-w-md rounded-lg px-5 py-4 font-mono text-sm text-ink">{notice}{s.stage.status === 'error' && <button type="button" className="pointer-events-auto ml-3 text-accent" onClick={() => { if (active && environment && seed !== null && lanes) { const lane = lanes.lanes[lanes.seeds.indexOf(seed)]!; stage.current?.setTarget({ runId: active.id, policy: s.policy, environment, seed, lane, horizon: active.meta.steps, hash: active.hash[lane]! }); } }}>Retry</button>}</div>
+          <div className="glass max-w-md rounded-lg px-5 py-4 font-mono text-sm text-ink">{notice}{s.stage.status === 'error' && <button type="button" className="pointer-events-auto ml-3 text-accent" onClick={() => { if (active && environment && seed !== null && lanes) { const lane = lanes.lanes[lanes.seeds.indexOf(seed)]!; stage.current?.setTarget({ selectionId: s.runId!, runId: active.id, policy: s.policy, environment, seed, lane, horizon: active.meta.steps, hash: active.hash[lane]! }); } }}>Retry</button>}</div>
         </div>
       )}
       <div className="absolute left-4 top-4 z-20 flex items-center gap-2">
         <select value={s.runId ?? ''} onChange={(event) => selectRun(event.target.value)} className="glass h-9 rounded-lg px-3 font-mono text-xs text-ink">
-          {s.runs?.filter(run => run.policy === 'oak').map((run) => <option key={run.id} value={run.id}>{runLabel(run)}</option>)}
+          {s.runs?.filter(run => run.policy === 'oak').map((run) => <option key={run.id} value={run.id} disabled={isTextStream(s.envId) && run.envIds.includes('Text') && !run.textReady}>{runLabel(run)}</option>)}
         </select>
         <button type="button" onClick={() => stage.current?.resetCamera()} title="Reset camera" className="glass flex h-9 items-center gap-2 rounded-lg px-3 text-xs text-ink-dim hover:bg-white/10 hover:text-ink">⟲<span className="hidden sm:inline">Reset camera</span></button>
+        {isTextStream(s.envId) && <TextActions stage={stage} />}
       </div>
       <aside id="side-panel" hidden={!s.panelOpen} className="glass absolute bottom-20 right-4 top-4 z-20 flex w-[400px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-lg pb-2.5">
         <header className="mx-3 mb-2 flex h-10 shrink-0 items-center gap-3 border-b border-white/10 pb-1 pr-9">
@@ -380,17 +397,20 @@ export function App() {
             ))}
           </nav>
         </header>
-        <div className="flex items-center gap-1 px-2 pb-2">
-          {(Object.keys(PANELS) as Panel[]).map((panel) => (
-            <button key={panel} type="button" onClick={() => patch({ panel })} title={`${PANELS[panel]} (${(Object.keys(PANELS) as Panel[]).indexOf(panel) + 1})`} className={`rounded-md px-2.5 py-1 text-xs ${s.panel === panel ? 'bg-accent/20 text-accent' : 'text-ink-dim hover:bg-white/10 hover:text-ink'}`}>{PANELS[panel]}</button>
-          ))}
+        <div className="panel-tabs flex items-center gap-1 px-2 pb-2">
+          {(Object.keys(PANELS) as Panel[]).map((panel, i) => {
+            const label = panel === 'reward' && isTextStream(s.envId) ? 'Text' : PANELS[panel];
+            return (
+              <button key={panel} type="button" onClick={() => patch({ panel })} title={`${label} (${i + 1})`} className={`rounded-md px-2.5 py-1 text-xs ${s.panel === panel ? 'bg-accent/20 text-accent' : 'text-ink-dim hover:bg-white/10 hover:text-ink'}`}>{label}</button>
+            );
+          })}
         </div>
         {s.panel === 'reward' && active !== null && s.envId !== null && seed !== null && <RewardView stage={stage} runId={active.id} envId={s.envId} seed={seed} compare={compare} onHoverSeed={onHoverSeed} />}
         {s.panel === 'standings' && <StandingsView />}
         {s.panel === 'health' && active !== null && s.envId !== null && <HealthView runId={active.id} envId={s.envId} />}
       </aside>
       <button type="button" onClick={() => patch({ panelOpen: !store.get().panelOpen })} aria-controls="side-panel" aria-expanded={s.panelOpen} aria-label="Side panel" title={`${s.panelOpen ? 'Hide' : 'Show'} the side panel (c)`} className={`absolute right-4 top-4 z-30 flex size-9 touch-manipulation items-center justify-center rounded-lg text-ink-dim hover:bg-white/10 hover:text-ink ${s.panelOpen ? '' : 'glass'}`}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="size-4" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M15 3v18" /></svg></button>
-      <div className="absolute inset-x-0 bottom-4 z-30 grid grid-cols-[1fr_minmax(0,760px)_1fr] items-end gap-3 px-4">
+      <div id="theater-controls" className="absolute inset-x-0 bottom-4 z-30 grid grid-cols-[1fr_minmax(0,760px)_1fr] items-end gap-3 px-4">
         <div className="flex flex-col items-start gap-3">
           <SceneLegend stage={stage} />
           <EnvPicker environments={environments} run={run} seed={seed} onHoverEnv={onHoverEnv} />
