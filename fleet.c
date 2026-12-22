@@ -336,14 +336,13 @@ static void buildTree(const char *tree, bool verb, BuildFlags flags, const char 
     bool guided = !object && !flags.base && !(HAS_ACTIVE && strstr(ACTIVE, "-history")) && buildProfile(tree, profile, profileHash);
     if (guided) flags.fullLto = true;
     static const char ORD[] =
-        "_oak_act\n_lane_run_oak\n_lane_window\n_perceive\n_projectUnits16\n"
-        "_projectUnits32\n_encode\n_evaluate\n_evalCells16\n_evalCells32\n"
-        "_evalCells32A4\n_evalCells64A5\n_evalCells64A6\n_evalCellsBox16\n_evalCellsBox32\n"
-        "_learn\n_advanceValueFast\n_advanceValueNoWeight\n_updateCellRowsFast16\n_updateCellRowsFast32\n"
-        "_updateCellRowsFast32A4\n_updateCellRowsFast64\n_updateCellRowsBox16\n_updateCellRowsBox\n_decayPolicyTraceOnly\n"
-        "_updatePolicyFallback\n_learnExactAndHist\n_learnExactTable\n_learnHistTable\n_claimRow\n"
+        "_oak_act\n_lane_run_oak\n_lane_window\n_perceive\n_projectUnits\n_encode\n_evaluate\n_evalCells16\n_evalCells32\n"
+        "_evalCells32A4\n_evalCells48A5\n_evalCells48A6\n_evalCellsBox16\n_evalCellsBox32\n"
+        "_learn\n_advanceValueFast\n_traceValues\n_updateCellRows16\n_updateCellRows32\n"
+        "_updateCellRows32A4\n_updateCellRows48A5\n_updateCellRows48A6\n_updateCellRowsBox16\n_updateCellRowsBox32\n_decayPolicyTraceOnly\n"
+        "_applyResponse\n_learnTransition\n_learnExactAndHist\n_learnExactTable\n_learnHistTable\n"
         "_dynaSweep\n_sampleAction\n_sampleTableAction\n_sampleBoxAction\n_planAction\n"
-        "_loadTieWords\n_philox4\n_rotate\n_textWindow\n_textNext\n"
+        "_loadTieWords\n_rotate\n_textWindow\n_textNext\n"
         "_text_step\n_textGenerate\n_oak_init\n_worker\n";
     writeAll(pf("%s/.build/hot.order", tree), ORD, sizeof ORD - 1u); uint64_t cl = 128u; size_t cls = sizeof cl, bkl = 0u, nm = 0u; sysctlbyname("hw.cachelinesize", &cl, &cls, NULL, 0u);
     char af[48], *tc = tcFingerprint(), *bk = NULL, catDg[65], catKey[65], catH[PATH_MAX], catA[PATH_MAX]; snprintf(af, sizeof af, "-falign-functions=%llu", (unsigned long long)cl);
@@ -3147,6 +3146,7 @@ static const struct {
     {"a8f77922f2a5750adeacf3d0f917079f34c0e563", "136fc441cc79857685fbb75fcd1153ad9aec91ff", "beb80e18a885f6869fa091ca0c1250ea7cae901bf661cc3c77976ec923a39b78", {"Dec 21, 2026", "GPT 6.3 Astra Persistent", "#14b8a6", 0, 0, {0}}},
     {"8ba6c3fad8c8230b832d7814f0bc96ee62a8d485", "5c0965494a835463e7b38ab983697b4844198f4c", "3a2d2ab695d28046f0ce07c6e5a3282bb6a33ee7b6409426218a6126e5964878", {"Dec 21, 2026", "GPT 6.3 Astra Persistent", "#14b8a6", 0, 0, {0}}},
     {"881d3d6bc5449ec3bd75987e8245d909737af83f", "38a2ed9b5b08d815bc7cf3830002dbfb4bd13f23", "f2efc4c8812bb30defddee76a3d1eb3cd3a90d098d159b2183f622e155e8c365", {"Dec 22, 2026", "GPT 6.3 Astra Persistent", "#14b8a6", 0, 0, {0}}},
+    {"c3609efb8311017be9a99f28f3ff0c8b7a6d4928", "17e3fe834971cda250712f0c8c8a728ec7cf5e35", "f208202b9f3ac91f0e0e193f36cf60072367b720f98c2cec18480194c13b9851", {"Dec 22, 2026", "GPT 6.3 Astra Persistent", "#14b8a6", 0, 0, {0}}},
 };
 enum { PROMOTIONS = sizeof promoted / sizeof *promoted };
 
@@ -3287,7 +3287,7 @@ static void cmdRadar(bool local, const char *recording) {
         char *ledger = readAll(file, NULL);
         savedTimeline(M,ledger,ne,current);
         printf("Reused %d verified milestones for %zu environments\n", current+1, ne);
-        if (!strcmp(best,"c3609efb8311017be9a99f28f3ff0c8b7a6d4928")) {
+        if (!strcmp(best,"eaba56804dca7fd58312d7d9fa8bdaba9e709b67")) {
             kernel = best;
             M[++current] = subjectScores(oak,oak,rs,(RadarStep){"Dec 22, 2026", "GPT 6.3 Astra Persistent", "#14b8a6", oak->sps, 0, {0}});
             appendPromotion(oak,M+current,ledger);

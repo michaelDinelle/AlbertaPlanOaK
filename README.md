@@ -6,7 +6,7 @@ Dear Agent Swarms. Please use this repo for the hill climbing of continual learn
   <img src="butterfly.webp" alt="Eight OaK environments playing inside a pink butterfly" width="700" height="501">
 </p>
 
-https://github.com/user-attachments/assets/5651a6cc-467b-4cc3-b087-7a2644117448
+https://github.com/user-attachments/assets/c4476f8c-25b5-4a38-aae7-72e77816542b
 
 [The Alberta Plan for AI Research](https://arxiv.org/abs/2208.11173) — Richard S. Sutton, Michael Bowling, and Patrick M. Pilarski.
 
@@ -25,7 +25,7 @@ Normalized score `(agent - random) / (oracle - random)` across all 246 environme
 
 The chart and table retain the original milestone rates. Measurement boundaries vary and some are undocumented. The fleet clock uses the published 7.84 billion-step scale. Baseline rates are lane-weighted harmonic means. The radar draws values below −0.25 at the center. The tables retain their numerical scores.
 
-The current best `c3609ef` measured 40,222,930 steps/s over 246 environments.
+The current best `eaba568` measured 42,402,095 steps/s over 246 environments.
 
 | Date | Model | Steps/s | Overall | Control | Navigation | Memory | Decision | Prediction | World | Games | Puzzles |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -50,12 +50,13 @@ The current best `c3609ef` measured 40,222,930 steps/s over 246 environments.
 | Dec 21, 2026 | GPT 6.3 Astra Persistent | 38,157,140 | 0.5908 | 0.6840 | 0.6851 | 0.7967 | 0.8984 | 0.8544 | 0.3048 | 0.2762 | 0.3895 |
 | Dec 21, 2026 | GPT 6.3 Astra Persistent | 38,692,130 | 0.5905 | 0.6769 | 0.6776 | 0.7983 | 0.9006 | 0.8617 | 0.3048 | 0.2768 | 0.3895 |
 | Dec 22, 2026 | GPT 6.3 Astra Persistent | 39,301,263 | 0.5909 | 0.6772 | 0.6820 | 0.7916 | 0.9022 | 0.8685 | 0.3047 | 0.2767 | 0.3878 |
-| Current best | GPT 6.3 Astra Persistent | 40,222,930 | 0.5912 | 0.6772 | 0.6813 | 0.7941 | 0.9015 | 0.8691 | 0.3047 | 0.2768 | 0.3879 |
+| Dec 22, 2026 | GPT 6.3 Astra Persistent | 40,222,930 | 0.5912 | 0.6772 | 0.6813 | 0.7941 | 0.9015 | 0.8691 | 0.3047 | 0.2768 | 0.3879 |
+| Current best | GPT 6.3 Astra Persistent | 42,402,095 | 0.5898 | 0.6770 | 0.6713 | 0.7927 | 0.9005 | 0.8692 | 0.3047 | 0.2766 | 0.3881 |
 | Baseline | PPO | 3,915,847 | 0.4407 | 0.6329 | 0.2835 | 0.4162 | 0.6772 | 0.7112 | 0.2447 | 0.2831 | 0.2514 |
 | Baseline | Oracle | 70,035,473 | 1.0000 | 1.0000 | 1.0000 | 1.0000 | 1.0000 | 1.0000 | 1.0000 | 1.0000 | 1.0000 |
 | Baseline | Random | 248,779,591 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 |
 
-### Best recording (`c3609ef`)
+### Best recording (`eaba568`)
 
 | Environment | Category | OaK | Oracle | Random | PPO | Score |
 |---|---|---:|---:|---:|---:|---:|
@@ -68,7 +69,7 @@ The current best `c3609ef` measured 40,222,930 steps/s over 246 environments.
 | SymbolicAlchemy-rotation-cont-v0 | puzzles | 0.2997 | 0.8997 | 0.0314 | 0.2834 | 0.3090 |
 | AliasedRing-8-cont-v0 | memory | 0.1563 | 0.1861 | -0.0056 | 0.0160 | 0.8443 |
 | AliasedRing-32-cont-v0 | memory | 0.0421 | 0.0573 | -0.0386 | -2.198e-06 | 0.8417 |
-| AliasedRing-128-cont-v0 | memory | 0.0103 | 0.0153 | -0.0471 | -6.533e-06 | 0.9202 |
+| AliasedRing-128-cont-v0 | memory | 0.0077 | 0.0153 | -0.0471 | -6.533e-06 | 0.8786 |
 | Ancients-1v1-cont-v0 | games | -0.0001542 | 7.803e-05 | -0.000153 | -0.0001533 | -0.0054 |
 | Ancients-1v1-fog-cont-v0 | games | -0.0001353 | 5.295e-05 | -0.000135 | -0.0001328 | -0.0016 |
 | Ancients-3v3-cont-v0 | games | -2.477e-05 | 1.115e-05 | -2.415e-05 | -2.539e-05 | -0.0175 |
@@ -83,8 +84,8 @@ The current best `c3609ef` measured 40,222,930 steps/s over 246 environments.
 | Bandit-6-cont-v0 | decision | 1.1809 | 1.1810 | -0.0162 | 1.1802 | 1.0000 |
 | Bandit-3-drift-cont-v0 | decision | 1.0056 | 1.0084 | -0.0575 | 0.9926 | 0.9974 |
 | Bandit-6-drift-cont-v0 | decision | 1.8729 | 1.9576 | 0.1414 | 1.8299 | 0.9534 |
-| BlockingMaze-cont-v0 | navigation | 0.0599 | 0.0628 | 0.0015 | 0.0009211 | 0.9518 |
-| ShortcutMaze-cont-v0 | navigation | 0.0683 | 0.0997 | 0.0029 | 0.0636 | 0.6758 |
+| BlockingMaze-cont-v0 | navigation | 0.0557 | 0.0628 | 0.0015 | 0.0009211 | 0.8831 |
+| ShortcutMaze-cont-v0 | navigation | 0.0657 | 0.0997 | 0.0029 | 0.0636 | 0.6491 |
 | Calibration-30-cont-v0 | decision | -0.0020 | -2.983e-05 | -0.0419 | -2.052e-05 | 0.9538 |
 | Calibration-80-cont-v0 | decision | -0.0011 | -4.131e-05 | -0.0920 | -0.0112 | 0.9881 |
 | CartPoleSwingUp-cont-v0 | control | -0.3976 | 1.0000 | -0.8162 | -0.6067 | 0.2305 |
@@ -92,15 +93,15 @@ The current best `c3609ef` measured 40,222,930 steps/s over 246 environments.
 | Catch-5x10-cont-v0 | control | 0.1111 | 0.1111 | -0.0666 | 0.1109 | 1.0000 |
 | Catch-10x20-cont-v0 | control | 0.0526 | 0.0526 | -0.0422 | 0.0519 | 1.0000 |
 | Catch-noise-cont-v0 | control | 0.1112 | 0.1113 | -0.0666 | 0.1103 | 0.9998 |
-| Catch-scale-cont-v0 | control | 11.1092 | 11.1119 | -6.6718 | 11.0942 | 0.9999 |
+| Catch-scale-cont-v0 | control | 11.1119 | 11.1119 | -6.6718 | 11.0942 | 1.0000 |
 | Cellular-cont-v0 | prediction | 0.9999 | 1.0000 | 0.5851 | 0.9997 | 0.9998 |
 | Chess-kqk-cont-v0 | games | 0 | 0.0213 | 0 | 0 | 0 |
 | Chess-krk-cont-v0 | games | 0 | 0.0146 | 3.096e-07 | 0 | -2.121e-05 |
 | Chess-random-cont-v0 | games | -6.193e-07 | 0.0044 | -9.289e-07 | 0 | 7.045e-05 |
 | Chess-alphabeta-cont-v0 | games | -7.121e-06 | 2.044e-05 | -1.362e-05 | -3.096e-07 | 0.1909 |
-| Chain-cont-v0 | navigation | 0.0666 | 0.0667 | 0.0042 | 0.0667 | 0.9998 |
-| DelayedChain-cont-v0 | navigation | 0.0323 | 0.0323 | 0.0010 | 0.0312 | 0.9997 |
-| CliffWalk-cont-v0 | navigation | 6.7692 | 6.7695 | -10.1181 | -22.1345 | 1.0000 |
+| Chain-cont-v0 | navigation | 0.0667 | 0.0667 | 0.0042 | 0.0667 | 0.9999 |
+| DelayedChain-cont-v0 | navigation | 0.0323 | 0.0323 | 0.0010 | 0.0312 | 0.9999 |
+| CliffWalk-cont-v0 | navigation | 6.7608 | 6.7695 | -10.1181 | -22.1345 | 0.9995 |
 | CliffWalk-slip-cont-v0 | navigation | 4.6525 | 4.0655 | -10.1842 | -25.1221 | 1.0412 |
 | CoinSwap-slow-cont-v0 | decision | 0.8939 | 0.9001 | 0.5000 | 0.5930 | 0.9845 |
 | CoinSwap-fast-cont-v0 | decision | 0.7769 | 0.9000 | 0.5002 | 0.5015 | 0.6919 |
@@ -124,12 +125,12 @@ The current best `c3609ef` measured 40,222,930 steps/s over 246 environments.
 | Craftax-Classic-cont-v0 | world | 0.0187 | 0.0290 | 0.0089 | 0.0015 | 0.4867 |
 | DarkKeyToDoor-9-cont-v0 | memory | 0.0195 | 0.0400 | 0.0051 | 0.0197 | 0.4116 |
 | DeepSea-8-cont-v0 | navigation | 0.1422 | 0.1422 | 0.0004853 | 0.0951 | 1.0000 |
-| DeepSea-16-cont-v0 | navigation | 0.0663 | 0.0663 | -0.0003098 | -1.964e-07 | 0.9999 |
+| DeepSea-16-cont-v0 | navigation | 0.0663 | 0.0663 | -0.0003098 | -1.964e-07 | 1.0000 |
 | DeepSea-32-cont-v0 | navigation | 0.0321 | 0.0321 | -0.0001561 | -1.099e-07 | 1.0000 |
 | DeepSea-16-slip-cont-v0 | navigation | 0.0277 | 0.0306 | -0.0003114 | -3.302e-05 | 0.9050 |
 | Eleven-drill-cont-v0 | games | 0 | 0.0029 | 3.716e-06 | 2.632e-05 | -0.0013 |
-| Eleven-1v1-cont-v0 | games | -0.0002623 | 0.0009245 | -0.0003006 | -0.0002867 | 0.0313 |
-| Eleven-3v3-cont-v0 | games | -0.0002115 | 0.0007995 | -0.0001824 | -0.0002378 | -0.0296 |
+| Eleven-1v1-cont-v0 | games | -0.0002554 | 0.0009245 | -0.0003006 | -0.0002867 | 0.0369 |
+| Eleven-3v3-cont-v0 | games | -0.0002288 | 0.0007995 | -0.0001824 | -0.0002378 | -0.0473 |
 | Eleven-11v11-hard-cont-v0 | games | -3.839e-05 | 0.0003421 | -5.821e-05 | -4.087e-05 | 0.0495 |
 | Eleven-11v11-league-cont-v0 | games | -8.019e-05 | 0.0003409 | -4.737e-05 | -2.88e-05 | -0.0845 |
 | Dungeon-6-lit-cont-v0 | world | 0.0152 | 1.3378 | 0.0068 | 0.0041 | 0.0063 |
@@ -147,10 +148,10 @@ The current best `c3609ef` measured 40,222,930 steps/s over 246 environments.
 | FrostHollow-fixed-cont-v0 | prediction | 0.0365 | 0.0490 | 3.096e-07 | 0.0064 | 0.7443 |
 | FrostHollow-random-cont-v0 | prediction | 0.0005821 | 0.0421 | 0 | 0.0005143 | 0.0138 |
 | FrostHollow-drift-cont-v0 | prediction | 0.0046 | 0.0420 | 1.239e-06 | 0.0037 | 0.1104 |
-| Garnet-10-2-2-cont-v0 | decision | 0.7983 | 0.7995 | -0.0068 | 0.7296 | 0.9985 |
-| Garnet-50-4-3-cont-v0 | decision | 1.2128 | 1.2191 | 0.0132 | 0.9199 | 0.9948 |
-| Garnet-10-2-2-resample-cont-v0 | decision | 0.6347 | 0.7167 | 0.0291 | 0.1733 | 0.8807 |
-| Garnet-50-4-3-resample-cont-v0 | decision | 0.8318 | 1.1752 | 0.0099 | 0.2068 | 0.7053 |
+| Garnet-10-2-2-cont-v0 | decision | 0.7952 | 0.7995 | -0.0068 | 0.7296 | 0.9947 |
+| Garnet-50-4-3-cont-v0 | decision | 1.2097 | 1.2191 | 0.0132 | 0.9199 | 0.9922 |
+| Garnet-10-2-2-resample-cont-v0 | decision | 0.6210 | 0.7167 | 0.0291 | 0.1733 | 0.8607 |
+| Garnet-50-4-3-resample-cont-v0 | decision | 0.8406 | 1.1752 | 0.0099 | 0.2068 | 0.7128 |
 | Generals-2-12-cont-v0 | games | -1.61e-05 | 0.0004855 | -0.0001948 | -1.641e-05 | 0.2626 |
 | Generals-2-23-cont-v0 | games | -2.601e-05 | 0.0003697 | -1.889e-05 | -9.908e-06 | -0.0183 |
 | Generals-4-28-cont-v0 | games | -2.167e-05 | 0.0002604 | -2.136e-05 | -1.672e-05 | -0.0011 |
@@ -159,14 +160,14 @@ The current best `c3609ef` measured 40,222,930 steps/s over 246 environments.
 | Hanabi-2p-literal-cont-v0 | games | 0.0553 | 0.1041 | 0.0030 | 0.0479 | 0.5172 |
 | Hanabi-2p-focus-cont-v0 | games | 0.0170 | 0.0973 | 0.000144 | 1.92e-05 | 0.1730 |
 | Hanabi-4p-focus-cont-v0 | games | 0.0374 | 0.0549 | 0.0079 | 0.0300 | 0.6279 |
-| Hanoi-4-cont-v0 | puzzles | 0.0667 | 0.0667 | 0.0006087 | 3.096e-07 | 1.0001 |
+| Hanoi-4-cont-v0 | puzzles | 0.0665 | 0.0667 | 0.0006087 | 3.096e-07 | 0.9981 |
 | Hanoi-8-cont-v0 | puzzles | 2.167e-06 | 0.0039 | 9.289e-07 | 0 | 0.0003157 |
 | Hanoi-8-remap-cont-v0 | puzzles | 3.096e-07 | 0.0039 | 1.548e-06 | 0 | -0.0003158 |
-| HashedMDP-8-local-cont-v0 | decision | 0.9478 | 0.9549 | -0.0006109 | 0.7405 | 0.9925 |
+| HashedMDP-8-local-cont-v0 | decision | 0.9500 | 0.9549 | -0.0006109 | 0.7405 | 0.9949 |
 | HashedMDP-16-local-cont-v0 | decision | 0.5538 | 1.8991 | -4.737e-05 | 0.1416 | 0.2916 |
-| HashedMDP-8-global-cont-v0 | decision | 0.7581 | 0.7615 | 0.0016 | 0.5277 | 0.9956 |
+| HashedMDP-8-global-cont-v0 | decision | 0.7522 | 0.7615 | 0.0016 | 0.5277 | 0.9878 |
 | HashedMDP-16-global-cont-v0 | decision | 0.0947 | 0.7772 | 3.3e-05 | -0.0109 | 0.1218 |
-| HiddenMode-slow-cont-v0 | decision | 0.9713 | 1.0000 | 0.5006 | 0.5162 | 0.9426 |
+| HiddenMode-slow-cont-v0 | decision | 0.9712 | 1.0000 | 0.5006 | 0.5162 | 0.9423 |
 | HiddenMode-fast-cont-v0 | decision | 0.8665 | 1.0000 | 0.4999 | 0.5045 | 0.7330 |
 | Homeostasis-2-cont-v0 | world | 0.0414 | 0.3000 | 0.0002062 | 0.0697 | 0.1376 |
 | Homeostasis-2-hidden-cont-v0 | world | 0.0147 | 0.3000 | 7.617e-05 | 0.0234 | 0.0486 |
@@ -210,25 +211,25 @@ The current best `c3609ef` measured 40,222,930 steps/s over 246 environments.
 | MountainCar-position-cont-v0 | control | 0.0034 | 0.0081 | 2.446e-05 | 1.92e-05 | 0.4220 |
 | Nexting-1-cont-v0 | prediction | 0.9900 | 1.0000 | 0.5002 | 0.9861 | 0.9801 |
 | Nexting-10-cont-v0 | prediction | 0.9902 | 1.0000 | 0.4999 | 0.8955 | 0.9805 |
-| Operant-16-cont-v0 | decision | 0.0623 | 0.0624 | -0.0157 | 0.0623 | 0.9994 |
-| Operant-64-cont-v0 | decision | 0.0155 | 0.0155 | -0.0415 | 0.0155 | 0.9998 |
+| Operant-16-cont-v0 | decision | 0.0622 | 0.0624 | -0.0157 | 0.0623 | 0.9975 |
+| Operant-64-cont-v0 | decision | 0.0152 | 0.0155 | -0.0415 | 0.0155 | 0.9948 |
 | OvercookedAI-cramped-cont-v0 | games | 0.4442 | 0.5336 | 0.3370 | 0.4769 | 0.5454 |
 | OvercookedAI-asymmetric-cont-v0 | games | 0.4364 | 0.6884 | 0.3525 | 0.6894 | 0.2497 |
 | OvercookedAI-ring-cont-v0 | games | 0.3459 | 0.5478 | 0.1236 | 0.3597 | 0.5239 |
 | OvercookedAI-circuit-cont-v0 | games | 0.2435 | 0.4107 | 0.1764 | 0.2448 | 0.2867 |
 | Parity-4-cont-v0 | memory | 0.9999 | 1.0000 | 0.5002 | 0.5000 | 0.9999 |
 | Parity-64-cont-v0 | memory | 0.9999 | 1.0000 | 0.5003 | 0.5003 | 0.9998 |
-| Password-2-cont-v0 | memory | 0.5000 | 0.5000 | 0.0499 | 0.4999 | 1.0000 |
-| Password-4-cont-v0 | memory | 0.2500 | 0.2500 | 0.0030 | 0.2493 | 1.0000 |
-| Password-6-cont-v0 | memory | 0.1667 | 0.1667 | 0.0001858 | 0.0674 | 1.0000 |
-| Patience-5-cont-v0 | memory | 1.0000 | 1.0000 | 0.1306 | 0.9980 | 1.0000 |
-| Patience-50-cont-v0 | memory | 0.9999 | 1.0002 | 0.0500 | 0.7982 | 0.9997 |
+| Password-2-cont-v0 | memory | 0.4995 | 0.5000 | 0.0499 | 0.4999 | 0.9989 |
+| Password-4-cont-v0 | memory | 0.2499 | 0.2500 | 0.0030 | 0.2493 | 0.9995 |
+| Password-6-cont-v0 | memory | 0.1666 | 0.1667 | 0.0001858 | 0.0674 | 0.9997 |
+| Patience-5-cont-v0 | memory | 0.9996 | 1.0000 | 0.1306 | 0.9980 | 0.9996 |
+| Patience-50-cont-v0 | memory | 1.0000 | 1.0002 | 0.0500 | 0.7982 | 0.9997 |
 | Patience-500-cont-v0 | memory | 0.1000 | 1.0007 | 0.0500 | 0.2407 | 0.0526 |
 | Pendulum-cont-v0 | control | -0.0040 | 0 | -3.8890 | -0.5678 | 0.9990 |
 | Pendulum-slip-cont-v0 | control | -0.0038 | -0.0044 | -3.8906 | -0.0019 | 1.0001 |
 | Pendulum-position-cont-v0 | control | -0.2309 | 0 | -3.9155 | -2.7175 | 0.9410 |
 | Permuted-fixed-cont-v0 | prediction | 1.0000 | 1.0000 | 0.2500 | 0.9998 | 1.0000 |
-| Permuted-recode-cont-v0 | prediction | 0.9956 | 1.0000 | 0.2499 | 0.4462 | 0.9942 |
+| Permuted-recode-cont-v0 | prediction | 0.9918 | 1.0000 | 0.2499 | 0.4462 | 0.9890 |
 | HalfCheetah-cont-v0 | control | 4.5529 | 5.7438 | -0.3103 | 4.6826 | 0.8033 |
 | HalfCheetah-friction-cont-v0 | control | 4.1485 | 4.1504 | -0.2726 | 4.1929 | 0.9996 |
 | Reacher-cont-v0 | control | -0.1868 | -0.0889 | -0.8574 | -0.3129 | 0.8725 |
@@ -245,8 +246,8 @@ The current best `c3609ef` measured 40,222,930 steps/s over 246 environments.
 | Pommerman-FFA-collapse-cont-v0 | games | -0.0007152 | 0.0006688 | -0.0087 | -0.0007443 | 0.8527 |
 | Pommerman-FFA-league-cont-v0 | games | -0.0005072 | 0.0002397 | -0.0086 | -0.0005093 | 0.9160 |
 | PuddleWorld-cont-v0 | control | 1.4793 | 3.7150 | -4.6625 | 2.5397 | 0.7331 |
-| Quadrotor2D-hover-cont-v0 | control | -10.5541 | -0.1508 | -16.5785 | -2.0091 | 0.3667 |
-| Quadrotor2D-gust-cont-v0 | control | -11.4515 | -0.1545 | -16.6909 | -3.6021 | 0.3168 |
+| Quadrotor2D-hover-cont-v0 | control | -10.5920 | -0.1508 | -16.5785 | -2.0091 | 0.3644 |
+| Quadrotor2D-gust-cont-v0 | control | -11.4861 | -0.1545 | -16.6909 | -3.6021 | 0.3148 |
 | Recite-4-cont-v0 | memory | 0.5000 | 0.5000 | 0.1251 | 0.1249 | 1.0000 |
 | Recite-16-cont-v0 | memory | 0.4926 | 0.5000 | 0.1249 | 0.1252 | 0.9802 |
 | Regression-8-cont-v0 | prediction | 0.8230 | 1.0000 | 0.1994 | 0.8064 | 0.7789 |
@@ -262,8 +263,8 @@ The current best `c3609ef` measured 40,222,930 steps/s over 246 environments.
 | Reversi-8-league-cont-v0 | games | -1.362e-05 | 0.0061 | -0.0002146 | 0 | 0.0318 |
 | Ring-2-cont-v0 | prediction | 0.9995 | 1.0000 | 0.4996 | 0.9687 | 0.9990 |
 | Ring-8-cont-v0 | prediction | 0.9998 | 1.0000 | 0.4999 | 0.8750 | 0.9996 |
-| RiverSwim-6-cont-v0 | navigation | 0.1820 | 0.2003 | 0.0020 | 0.1149 | 0.9078 |
-| RiverSwim-24-cont-v0 | navigation | 0.0172 | 0.2000 | 0.0018 | 0.0540 | 0.0774 |
+| RiverSwim-6-cont-v0 | navigation | 0.1518 | 0.2003 | 0.0020 | 0.1149 | 0.7554 |
+| RiverSwim-24-cont-v0 | navigation | 0.0171 | 0.2000 | 0.0018 | 0.0540 | 0.0774 |
 | RockPaperScissors-10-cont-v0 | decision | 0.9964 | 1.0000 | 0.0003616 | 0.6841 | 0.9964 |
 | RockPaperScissors-100-cont-v0 | decision | 0.9610 | 1.0000 | 0.0001718 | 0.9609 | 0.9610 |
 | RWARE-tiny-2ag-cont-v0 | games | 0.0018 | 0.0292 | 0.0001365 | 0.0004641 | 0.0560 |
@@ -287,12 +288,12 @@ The current best `c3609ef` measured 40,222,930 steps/s over 246 environments.
 | SubsetParity-8-2-cont-v0 | prediction | 0.9994 | 1.0000 | 0.5005 | 0.7814 | 0.9987 |
 | SubsetParity-16-2-cont-v0 | prediction | 0.9610 | 1.0000 | 0.4998 | 0.8277 | 0.9220 |
 | IDBD-20-5-cont-v0 | prediction | -6.9578 | 0 | -90.3129 | -7.7556 | 0.9230 |
-| SlowRegression-20-15-cont-v0 | prediction | -4.4439 | 0 | -195.7283 | -1.7308 | 0.9773 |
+| SlowRegression-20-15-cont-v0 | prediction | -4.4283 | 0 | -195.7283 | -1.7308 | 0.9774 |
 | RateTracking-cont-v0 | prediction | -4.5994 | -3.5112 | -12.8362 | -5.4200 | 0.8833 |
 | Taxi-cont-v0 | navigation | 0.5665 | 0.5714 | -3.9535 | -1.2143 | 0.9989 |
-| Tetris-NES-A0-cont-v0 | puzzles | 0.0089 | 11.2609 | 5.48e-05 | 7.803e-05 | 0.0007874 |
-| Tetris-NES-A19-cont-v0 | puzzles | 0.0100 | 15.1577 | 0.0025 | 0.0020 | 0.0004993 |
-| Tiger-85-cont-v0 | decision | 0.0418 | 0.1078 | -3.0314 | -0.3725 | 0.9790 |
+| Tetris-NES-A0-cont-v0 | puzzles | 0.0369 | 11.2609 | 5.48e-05 | 7.803e-05 | 0.0033 |
+| Tetris-NES-A19-cont-v0 | puzzles | 0.0494 | 15.1577 | 0.0025 | 0.0020 | 0.0031 |
+| Tiger-85-cont-v0 | decision | 0.0386 | 0.1078 | -3.0314 | -0.3725 | 0.9780 |
 | Tiger-60-cont-v0 | decision | -0.1000 | -0.0815 | -3.0324 | -1.7308 | 0.9937 |
 | Tracking-99-cont-v0 | control | -0.1705 | -0.0201 | -3.9838 | -0.4238 | 0.9621 |
 | Tracking-999-cont-v0 | control | -0.1076 | -0.0021 | -3.9729 | -1.7777 | 0.9734 |
@@ -304,6 +305,6 @@ The current best `c3609ef` measured 40,222,930 steps/s over 246 environments.
 | Umbrella-64-noise-cont-v0 | memory | 0.0025 | 0.0167 | 0.0010 | -0.0042 | 0.0907 |
 | WalkBet-cont-v0 | prediction | 1.0000 | 1.0000 | 0.5000 | 0.9942 | 1.0000 |
 | WalkBet-drift-cont-v0 | prediction | 0.9967 | 1.0000 | 0.4999 | 0.8967 | 0.9935 |
-| Text | prediction | -1.7691 | 0 | -8.6486 | -6.9766 | 0.7954 |
+| Text | prediction | -1.6910 | 0 | -8.6486 | -6.9766 | 0.8045 |
 
 </details>
