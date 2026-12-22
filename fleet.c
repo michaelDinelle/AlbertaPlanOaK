@@ -3140,15 +3140,25 @@ static bool sameEvaluation(Rec *r) {
     if (strcmp(hash, "a458bc8e15cf55478ed98ccec563d805e55bd8fc6de118d380ef3d32a4bda62f")) die("Historical rows mismatch");
     return true;
 }
-static void savedTimeline(RadarStep *chart, const char *data, size_t n) {
+static const struct {
+    const char *recording, *commit, *digest;
+    RadarStep step;
+} promoted[] = {
+    {"a8f77922f2a5750adeacf3d0f917079f34c0e563", "136fc441cc79857685fbb75fcd1153ad9aec91ff", "beb80e18a885f6869fa091ca0c1250ea7cae901bf661cc3c77976ec923a39b78", {"Dec 21, 2026", "GPT 6.3 Astra Persistent", "#14b8a6", 0, 0, {0}}},
+};
+enum { PROMOTIONS = sizeof promoted / sizeof *promoted };
+
+static void savedTimeline(RadarStep *chart, const char *data, size_t n, int current) {
     const char *start = strstr(data, ",publishedStepsPerSecond,"), *endScore = strstr(data, pf(",score%zu,",n));
     if (!start || !endScore || start >= endScore || !strchr(data,'\n') || endScore > strchr(data,'\n')) die("Invalid score columns");
     int gap = 0;
     for (const char *p = start + 1; p < endScore; p++) gap += *p == ',';
     const char *p = strchr(data, '\n');
-    for (int i = 0; i <= HISTORY; i++) {
-        RadarStep s = i < HISTORY ? HIST[i] : (RadarStep){"Dec 17, 2026", "Gemini Neon", "#3b82f6", 0, 0, {0}};
-        const char *label = pf("\"%s\",\"%s\",%s,", s.date, s.era, milestones[i].commit);
+    for (int i = 0; i <= current; i++) {
+        int index = i - HISTORY - 1;
+        RadarStep s = index >= 0 ? promoted[index].step : i < HISTORY ? HIST[i] : (RadarStep){"Dec 17, 2026", "Gemini Neon", "#3b82f6", 0, 0, {0}};
+        const char *commit = index >= 0 ? promoted[index].commit : milestones[i].commit;
+        const char *label = pf("\"%s\",\"%s\",%s,", s.date, s.era, commit);
         if (!p || strncmp(++p,label,strlen(label))) die("Changed milestone %d",i);
         p = strchr(p + strlen(label), ',');
         char *end = NULL;
@@ -3255,23 +3265,35 @@ static void cmdRadar(bool local, const char *recording) {
     double ax[9][4] = {{0}}, axPpo[8]; size_t ac[9] = {0};
     radarMeans(rs, ne, ax, ac);
     for (int i = 0; i < 8; i++) axPpo[i] = ax[i][2];
-    RadarStep M[HISTORY+2] = {0};
+    RadarStep M[HISTORY+PROMOTIONS+2] = {0};
     int current = HISTORY;
     const char *kernel = milestones[HISTORY].archive;
     if (sameEvaluation(oak)) {
-        const char *file = pf("%s/%s/milestones.csv", BENCH, evaluatedSuite);
+        if (strcmp(best,evaluatedSuite) && strcmp(best,"46a97c58400e410c2d981d671a3da3c3c7ce6e3f")) {
+            for (int i = 0; i < PROMOTIONS; i++) {
+                kernel = promoted[i].recording;
+                current++;
+                if (!strcmp(best,kernel)) break;
+            }
+        }
+        const char *file = pf("%s/%s/milestones.csv", BENCH, current == HISTORY ? evaluatedSuite : kernel);
+        if (current > HISTORY) {
+            char hash[65];
+            shaFile(file,hash);
+            if (strcmp(hash,promoted[current-HISTORY-1].digest)) die("Promoted milestone ledger mismatch");
+        }
         char *ledger = readAll(file, NULL);
-        savedTimeline(M,ledger,ne);
+        savedTimeline(M,ledger,ne,current);
         printf("Reused %d verified milestones for %zu environments\n", current+1, ne);
-        if (!strcmp(best,"a8f77922f2a5750adeacf3d0f917079f34c0e563")) {
+        if (!strcmp(best,"8ba6c3fad8c8230b832d7814f0bc96ee62a8d485")) {
             kernel = best;
             M[++current] = subjectScores(oak,oak,rs,(RadarStep){"Dec 21, 2026", "GPT 6.3 Astra Persistent", "#14b8a6", oak->sps, 0, {0}});
             appendPromotion(oak,M+current,ledger);
         } else {
-            if (strcmp(best,evaluatedSuite) && strcmp(best,"46a97c58400e410c2d981d671a3da3c3c7ce6e3f")) die("Missing promoted kernel attribution");
+            if (strcmp(best,kernel) && strcmp(best,evaluatedSuite) && strcmp(best,"46a97c58400e410c2d981d671a3da3c3c7ce6e3f")) die("Missing promoted kernel attribution");
             if (ax[8][0] != M[current].overall) die("Historical endpoint mismatch");
             for (int i = 0; i < 8; i++) if (ax[i][0] != M[current].axes[i]) die("Changed radar axis %s",CT[i]);
-            if (strcmp(best,evaluatedSuite)) writeAll(pf("%s/milestones.csv", oak->root), ledger, strlen(ledger));
+            if (current == HISTORY && strcmp(best,evaluatedSuite)) writeAll(pf("%s/milestones.csv", oak->root), ledger, strlen(ledger));
         }
         free(ledger);
     } else {

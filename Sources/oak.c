@@ -65,6 +65,9 @@ typedef struct { float q[4], policy[3], value; } CellRow32A4;
 typedef struct { float policy[3], value; } BoxCellRow16;
 typedef struct { float policy[6], pad, value; } BoxCellRow32;
 typedef struct { float offset[OAK_CELL_STRIDE], mean, energy, weight; uint32_t owner; } Response;
+typedef struct { uint32_t key; float last, act[OAK_POLICY_MAX], tangent[OAK_POLICY_MAX]; } Transition;
+typedef struct { float sum[OAK_POLICY_MAX], energy; uint32_t owner; } Correction;
+_Static_assert(sizeof(Correction) == 32u, "");
 typedef struct { float q[OAK_POLICY_MAX]; uint32_t owner; uint16_t visits[OAK_POLICY_MAX]; } TableRowHead;
 static const uint32_t VISIT_COUNT = UINT16_MAX >> 1u;
 typedef struct { TableRowHead h; uint16_t predCell[OAK_DYNA_PREDS], predMeta; uint8_t modelProb[OAK_POLICY_MAX][3], modelTag[OAK_POLICY_MAX][2]; uint16_t modelNext[OAK_POLICY_MAX][2]; float modelReward[OAK_POLICY_MAX]; } ExactRow;
@@ -81,7 +84,7 @@ typedef struct {
     uint32_t observationCount, obsStride, actionCount, box, stepCount, slot, fSlot, hashPower;
     uint32_t activeHead, learner, blockSteps, blockCount, self, action, qCellAct, qUnder, projectionIdle, initAction;
     uint32_t groupOff[OAK_UNIT_GROUPS], liveBlocks4;
-    _Alignas(16) union { uint32_t actRng[16]; uint32_t boxRng[3][16]; };
+    _Alignas(16) union { uint32_t actRng[16]; float boxRng[3][8]; };
     uint32_t qCell[2u * OAK_KEYS], qTag[2u * OAK_KEYS], qTried[OAK_KEYS], qOpen[OAK_KEYS], tapCount[2], tapKey, delayLive;
     uint32_t psTag[OAK_DYNA_QUEUE], psCount, planGeneration, planLength, planIndex, planOpenMissGen, planUnderMissGen;
     float psPrio[OAK_DYNA_QUEUE];
@@ -114,6 +117,11 @@ typedef struct {
     _Alignas(128) float policy[OAK_POLICY_MAX * OAK_FEATURE_MAX], policyTrace[OAK_POLICY_MAX * OAK_FEATURE_MAX];
     _Alignas(128) float projection[(OAK_UNITS / 2u) * OAK_FANIN];
     uint32_t priorResponse, priorKey, responseKey, responseCell;
+    uint32_t previousPrecise, previousPreciseKey;
+    float localSigma, sampleNoise;
+    uint32_t trail[OAK_TAP_LEVELS], priorSequence, sequenceCell;
+    uint32_t transitionIndex;
+    Transition pending;
     _Alignas(128) union {
         CellRow chCell[OAK_CH_CELLS];
         CellRow32 chCell32[OAK_CH_CELLS];
@@ -133,6 +141,12 @@ typedef struct {
         struct {
             _Alignas(128) uint64_t written[OAK_EXACT / 64u];
             _Alignas(128) Response response[OAK_EXACT];
+            _Alignas(128) Response detail[OAK_EXACT];
+            _Alignas(128) uint64_t observed[OAK_HIST/64u];
+            _Alignas(128) Transition transition[OAK_HIST];
+            _Alignas(128) uint64_t listed[OAK_HIST/64u];
+            _Alignas(128) Correction sequence[OAK_HIST];
+            _Alignas(128) uint64_t known[OAK_EXACT / 64u];
         };
         struct {
             uint64_t activeExact[OAK_EXACT / 64u], activeHistory[OAK_HIST / 64u];
@@ -811,26 +825,23 @@ static __attribute__((noinline, no_stack_protector, preserve_none)) void perceiv
     uint32_t bulk = obsN & ~3u, rest = obsN - bulk;
     float4 tail = rest == 0u ? (float4){ a->reward, 0.0f, 0.0f, 0.0f } : rest == 1u ? (float4){ obs[bulk], a->reward, 0.0f, 0.0f } : rest == 2u ? (float4){ obs[bulk], obs[bulk + 1u], a->reward, 0.0f } : (float4){ obs[bulk], obs[bulk + 1u], obs[bulk + 2u], a->reward };
     uint32_t o = 0u, j = 0u;
-    float4 obsMax4 = __builtin_elementwise_abs(tail), obsSum4 = tail;
+    float4 obsMax4 = __builtin_elementwise_abs(tail);
     for (; j + 8u <= bulk; j += 8u) {
         float4 vx0 = oak_load4(obs + j), vx1 = oak_load4(obs + j + 4u);
-        obsSum4 += vx0 + vx1;
-        obsMax4 = __builtin_elementwise_max(obsMax4, __builtin_elementwise_max(__builtin_elementwise_abs(vx0), __builtin_elementwise_abs(vx1)));
+        obsMax4 = vmaxq_f32(obsMax4, vmaxq_f32(__builtin_elementwise_abs(vx0), __builtin_elementwise_abs(vx1)));
     }
     if (j < bulk) {
         float4 vx = oak_load4(obs + j);
-        obsSum4 += vx;
-        obsMax4 = __builtin_elementwise_max(obsMax4, __builtin_elementwise_abs(vx));
+        obsMax4 = vmaxq_f32(obsMax4, __builtin_elementwise_abs(vx));
     }
-    float obsSum = oak_sum4(obsSum4);
-    float obsMax = vmaxvq_f32((float32x4_t)obsMax4), stAcc = 0.0f, stMax = 0.0f;
+    float obsMax = vmaxvq_f32((float32x4_t)obsMax4);
     float ridge = a->stepCount < 2u * OAK_CAPACITY ? a->invStep : g.ridgeFloor;
     uint32_t fineSum[OAK_TAP_LEVELS], coarseSum[OAK_TAP_LEVELS], settledSum[OAK_TAP_LEVELS], levels = g.traceLevels;
     int traceSafe = 0, encoded = 0;
-    if (__builtin_expect((obsSum - obsSum) == 0.0f && obsMax <= OAK_F32_GUARD_LO && a->chBound <= OAK_F32_GUARD_LO, 1)) {
+    if (__builtin_expect(obsMax <= OAK_F32_GUARD_LO && a->chBound <= OAK_F32_GUARD_LO, 1)) {
         a->chBound = fmaxf(a->chBound, obsMax) * (1.0f + OAK_F32_ULP_STEP);
         float4 tailStd = standardizeTailFast(a, tail, vInvAge, vFloorRate, vMetaRate, vOneMinusDecay, vAlphaFloor, vRidgeFloor);
-        float4 stAcc4 = vZero, stMax4 = vZero;
+        float4 stMax4 = select4((lane4)vcltq_u32((uint32x4_t){0,1,2,3}, vdupq_n_u32(rest)), __builtin_elementwise_abs(tailStd), vZero);
         ChStat4 *restrict cs = a->chStat;
         for (; o + 8u <= bulk; o += 8u, cs += 2u) {
             float4 vx0 = oak_load4(obs + o), vx1 = oak_load4(obs + o + 4u);
@@ -852,8 +863,7 @@ static __attribute__((noinline, no_stack_protector, preserve_none)) void perceiv
             oak_store4(cs[1].m, m1); oak_store4(cs[1].s, s1); oak_store4(cs[1].a, na1); oak_store4(cs[1].t, nh1); oak_store4(cs[1].e, ge1);
             float4 std0 = (vx0 - m0) * (float4)vrsqrteq_f32((float32x4_t)(__builtin_elementwise_max(__builtin_elementwise_fma(-m0, m0, s0), vZero) + vRidgeFloor));
             float4 std1 = (vx1 - m1) * (float4)vrsqrteq_f32((float32x4_t)(__builtin_elementwise_max(__builtin_elementwise_fma(-m1, m1, s1), vZero) + vRidgeFloor));
-            stAcc4 += std0 + std1;
-            stMax4 = __builtin_elementwise_max(stMax4, __builtin_elementwise_max(__builtin_elementwise_abs(std0), __builtin_elementwise_abs(std1)));
+            stMax4 = vmaxq_f32(stMax4, vmaxq_f32(__builtin_elementwise_abs(std0), __builtin_elementwise_abs(std1)));
             oak_store4(x + o, std0); oak_store4(x + o + 4u, std1);
         }
         if (o < bulk) {
@@ -870,21 +880,21 @@ static __attribute__((noinline, no_stack_protector, preserve_none)) void perceiv
             second = __builtin_elementwise_fma(rate, __builtin_elementwise_fma(vx, vx, -second), second);
             oak_store4(cs->m, mean); oak_store4(cs->s, second); oak_store4(cs->a, na); oak_store4(cs->t, nh); oak_store4(cs->e, ge);
             float4 stdv = (vx - mean) * (float4)vrsqrteq_f32((float32x4_t)(__builtin_elementwise_max(__builtin_elementwise_fma(-mean, mean, second), vZero) + vRidgeFloor));
-            stAcc4 += stdv; stMax4 = __builtin_elementwise_max(stMax4, __builtin_elementwise_abs(stdv));
+            stMax4 = vmaxq_f32(stMax4, __builtin_elementwise_abs(stdv));
             oak_store4(x + o, stdv);
         }
-        stAcc = oak_sum4(stAcc4); stMax = vmaxvq_f32((float32x4_t)stMax4);
+        float stMax = vmaxvq_f32((float32x4_t)stMax4);
         float tailBuf[4]; oak_store4(tailBuf, tailStd);
         if (rest > 0u) {
-            stAcc += tailBuf[0]; stMax = fmaxf(stMax, fabsf(tailBuf[0])); x[bulk] = finiteOrZero(tailBuf[0]);
-            if (rest > 1u) { stAcc += tailBuf[1]; stMax = fmaxf(stMax, fabsf(tailBuf[1])); x[bulk + 1u] = finiteOrZero(tailBuf[1]); }
-            if (rest > 2u) { stAcc += tailBuf[2]; stMax = fmaxf(stMax, fabsf(tailBuf[2])); x[bulk + 2u] = finiteOrZero(tailBuf[2]); }
+            x[bulk] = finiteOrZero(tailBuf[0]);
+            if (rest > 1u) { x[bulk + 1u] = finiteOrZero(tailBuf[1]); }
+            if (rest > 2u) { x[bulk + 2u] = finiteOrZero(tailBuf[2]); }
         }
         for (uint32_t d = 0u; d < actions; d++) x[obsN + d] = finiteOrZero(a->actionSignal[d]);
         x[obsN + actions] = finiteOrZero(tailBuf[rest]);
         x[obsN + actions + 1u] = 1.0f;
         float *restrict traces = x + g.projected;
-        traceSafe = ((stAcc - stAcc) == 0.0f) && stMax <= OAK_F32_GUARD_LO && a->traceBound <= OAK_F32_GUARD_LO;
+        traceSafe = stMax <= OAK_F32_GUARD_LO && a->traceBound <= OAK_F32_GUARD_LO;
         if (__builtin_expect(traceSafe, 1)) {
             a->traceBound = fmaxf(a->traceBound, stMax) * (1.0f + OAK_F32_ULP_STEP);
             float4 vRidge = splat4(ridge);
@@ -1978,26 +1988,24 @@ static __attribute__((noinline, no_stack_protector)) uint32_t planAction(OakAgen
 
 static __attribute__((noinline, no_stack_protector)) void sampleBoxAction(OakAgent *a, uint32_t seed, uint32_t step, float *ctrl) {
     uint32_t actions = a->actionCount, head = a->learner, j = step & 3u;
-    float sigma = HEAD_NATURAL[head] ? a->boxSigma[1] : a->boxSigma[0];
+    a->sampleNoise = HEAD_NATURAL[head] ? a->boxSigma[1] : a->boxSigma[0];
+    float sigma = a->sampleNoise * a->localSigma;
     if (__builtin_expect(j == 0u, 0)) {
         lane4 st = { step, step + 1u, step + 2u, step + 3u }, z = (lane4)vdupq_n_u32(0u);
         u44 rr0 = philox4(seed, RNG_STREAM_ACT, st, z, z, z);
-        vst1q_u32(a->boxRng[0], (uint32x4_t)rr0.x); vst1q_u32(a->boxRng[0] + 4u, (uint32x4_t)rr0.y);
-        vst1q_u32(a->boxRng[0] + 8u, (uint32x4_t)rr0.z); vst1q_u32(a->boxRng[0] + 12u, (uint32x4_t)rr0.w);
+        vst2q_f32(a->boxRng[0], ((float32x4x2_t){ { normal4(rr0.x, rr0.y), normal4(rr0.z, rr0.w) } }));
         if (actions > 2u) {
             u44 rr1 = philox4(seed, RNG_STREAM_ACT, st, (lane4)vdupq_n_u32(1u), z, z);
-            vst1q_u32(a->boxRng[1], (uint32x4_t)rr1.x); vst1q_u32(a->boxRng[1] + 4u, (uint32x4_t)rr1.y);
-            vst1q_u32(a->boxRng[1] + 8u, (uint32x4_t)rr1.z); vst1q_u32(a->boxRng[1] + 12u, (uint32x4_t)rr1.w);
+            vst2q_f32(a->boxRng[1], ((float32x4x2_t){ { normal4(rr1.x, rr1.y), normal4(rr1.z, rr1.w) } }));
             if (actions > 4u) {
                 u44 rr2 = philox4(seed, RNG_STREAM_ACT, st, (lane4)vdupq_n_u32(2u), z, z);
-                vst1q_u32(a->boxRng[2], (uint32x4_t)rr2.x); vst1q_u32(a->boxRng[2] + 4u, (uint32x4_t)rr2.y);
-                vst1q_u32(a->boxRng[2] + 8u, (uint32x4_t)rr2.z); vst1q_u32(a->boxRng[2] + 12u, (uint32x4_t)rr2.w);
+                vst2q_f32(a->boxRng[2], ((float32x4x2_t){ { normal4(rr2.x, rr2.y), normal4(rr2.z, rr2.w) } }));
             }
         }
     }
-    u4 r0 = { a->boxRng[0][j], a->boxRng[0][4u + j], a->boxRng[0][8u + j], a->boxRng[0][12u + j] };
-    u4 r1 = actions > 2u ? (u4){ a->boxRng[1][j], a->boxRng[1][4u + j], a->boxRng[1][8u + j], a->boxRng[1][12u + j] } : r0;
-    float4 zLo = normalFrom4(r0, r1);
+    float32x2_t xy = vld1_f32(a->boxRng[0] + 2u * j);
+    float32x2_t zw = actions > 2u ? vld1_f32(a->boxRng[1] + 2u * j) : xy;
+    float4 zLo = (float4)vcombine_f32(xy, zw);
     float4 lgLo = oak_finiteOrZero4(oak_load4(a->logit)), muLo = oak_tanh4(lgLo);
     float4 sLo = oak_finiteOrZero4(__builtin_elementwise_fma(zLo, splat4(sigma), muLo));
     float4 cLo = __builtin_elementwise_max(splat4(-1.0f), __builtin_elementwise_min(splat4(1.0f), sLo));
@@ -2007,8 +2015,8 @@ static __attribute__((noinline, no_stack_protector)) void sampleBoxAction(OakAge
     uint32_t nLo = actions < 4u ? actions : 4u;
     for (uint32_t d = 0u; d < nLo; d++) ctrl[d] = tmpC[d];
     if (actions > 4u) {
-        u4 r2 = { a->boxRng[2][j], a->boxRng[2][4u + j], a->boxRng[2][8u + j], a->boxRng[2][12u + j] };
-        float4 zHi = normalFrom4(r2, r2);
+        float32x2_t hi = vld1_f32(a->boxRng[2] + 2u * j);
+        float4 zHi = (float4)vcombine_f32(hi,hi);
         float4 lgHi = oak_finiteOrZero4((float4){ a->logit[4], a->logit[5], 0.0f, 0.0f }), muHi = oak_tanh4(lgHi);
         float4 sHi = oak_finiteOrZero4(__builtin_elementwise_fma(zHi, splat4(sigma), muHi));
         float4 cHi = __builtin_elementwise_max(splat4(-1.0f), __builtin_elementwise_min(splat4(1.0f), sHi));
@@ -2485,99 +2493,44 @@ static inline __attribute__((always_inline)) void fusePolicySpec(
     float *restrict pTrace, float *restrict policy, const float *restrict x, uint32_t inputs,
     uint32_t R, float4 pDec, float4 vStep, const float *restrict rowCr, const float *restrict actCr, float4 uAcc[2u * OAK_UNIT_BLOCKS], int projected
 ) {
-    float4 rc[6];
+    float *restrict z = (float *)opaque(pTrace);
+    float *restrict w = (float *)opaque(policy);
+    const float *restrict end = x + inputs;
+    float4 credit[OAK_POLICY_MAX];
     #pragma clang loop unroll(full)
-    for (uint32_t r = 0u; r < R; r++) rc[r] = splat4(rowCr[r]);
-    float *restrict zp = (float *)opaque(pTrace);
-    float *restrict wp = (float *)opaque(policy);
-    const float *restrict xp = x;
-    const float *xIn = x + (size_t)inputs;
-    if (R == 1u) {
-        const float *xIn16 = x + (size_t)(inputs & ~15u);
-        #pragma clang loop unroll_count(2)
-        for (; xp < xIn16; xp += 16u, zp += 16u, wp += 16u) {
-            float4 x0 = oak_load4(xp), x1 = oak_load4(xp + 4u), x2 = oak_load4(xp + 8u), x3 = oak_load4(xp + 12u);
-            float4 z0 = __builtin_elementwise_fma(oak_load4(zp), pDec, rc[0] * x0);
-            float4 z1 = __builtin_elementwise_fma(oak_load4(zp + 4u), pDec, rc[0] * x1);
-            float4 z2 = __builtin_elementwise_fma(oak_load4(zp + 8u), pDec, rc[0] * x2);
-            float4 z3 = __builtin_elementwise_fma(oak_load4(zp + 12u), pDec, rc[0] * x3);
-            oak_store4(zp, z0); oak_store4(zp + 4u, z1); oak_store4(zp + 8u, z2); oak_store4(zp + 12u, z3);
-            float4 w0 = __builtin_elementwise_fma(z0, vStep, oak_load4(wp));
-            float4 w1 = __builtin_elementwise_fma(z1, vStep, oak_load4(wp + 4u));
-            float4 w2 = __builtin_elementwise_fma(z2, vStep, oak_load4(wp + 8u));
-            float4 w3 = __builtin_elementwise_fma(z3, vStep, oak_load4(wp + 12u));
-            oak_store4(wp, w0); oak_store4(wp + 4u, w1); oak_store4(wp + 8u, w2); oak_store4(wp + 12u, w3);
-        }
-        if (xp < xIn) {
-            float4 x0 = oak_load4(xp), x1 = oak_load4(xp + 4u);
-            float4 z0 = __builtin_elementwise_fma(oak_load4(zp), pDec, rc[0] * x0);
-            float4 z1 = __builtin_elementwise_fma(oak_load4(zp + 4u), pDec, rc[0] * x1);
-            oak_store4(zp, z0); oak_store4(zp + 4u, z1);
-            float4 w0 = __builtin_elementwise_fma(z0, vStep, oak_load4(wp));
-            float4 w1 = __builtin_elementwise_fma(z1, vStep, oak_load4(wp + 4u));
-            oak_store4(wp, w0); oak_store4(wp + 4u, w1);
-            xp += 8u; zp += 8u; wp += 8u;
-        }
-        float4 ac0 = splat4(actCr[0]);
-        for (uint32_t b = 0u; b < OAK_UNIT_BLOCKS; b++, xp += 8u, zp += 8u, wp += 8u) {
-            float4 x0 = oak_load4(xp), x1 = oak_load4(xp + 4u);
-            float4 z0 = __builtin_elementwise_fma(oak_load4(zp), pDec, rc[0] * x0);
-            float4 z1 = __builtin_elementwise_fma(oak_load4(zp + 4u), pDec, rc[0] * x1);
-            oak_store4(zp, z0); oak_store4(zp + 4u, z1);
-            float4 w0 = __builtin_elementwise_fma(z0, vStep, oak_load4(wp));
-            float4 w1 = __builtin_elementwise_fma(z1, vStep, oak_load4(wp + 4u));
-            oak_store4(wp, w0); oak_store4(wp + 4u, w1);
-            uAcc[2u * b] = ac0 * w0;
-            uAcc[2u * b + 1u] = ac0 * w1;
-            if (!projected) return;
-        }
-        return;
-    }
+    for (uint32_t r = 0; r < R; r++) credit[r] = splat4(rowCr[r]);
     #pragma clang loop unroll_count(2)
-    for (; xp < xIn; xp += 8u, zp += 8u * R, wp += 8u * R) {
-        float4 x0 = oak_load4(xp), x1 = oak_load4(xp + 4u), z0[6], z1[6], w0[6], w1[6];
+    for (; x < end; x += 8u, z += 8u*R, w += 8u*R) {
         #pragma clang loop unroll(full)
-        for (uint32_t r = 0u; r < R; r++) z0[r] = __builtin_elementwise_fma(oak_load4(zp + r * 4u), pDec, rc[r] * x0);
-        #pragma clang loop unroll(full)
-        for (uint32_t r = 0u; r < R; r++) oak_store4(zp + r * 4u, z0[r]);
-        #pragma clang loop unroll(full)
-        for (uint32_t r = 0u; r < R; r++) w0[r] = __builtin_elementwise_fma(z0[r], vStep, oak_load4(wp + r * 4u));
-        #pragma clang loop unroll(full)
-        for (uint32_t r = 0u; r < R; r++) oak_store4(wp + r * 4u, w0[r]);
-        #pragma clang loop unroll(full)
-        for (uint32_t r = 0u; r < R; r++) z1[r] = __builtin_elementwise_fma(oak_load4(zp + (R + r) * 4u), pDec, rc[r] * x1);
-        #pragma clang loop unroll(full)
-        for (uint32_t r = 0u; r < R; r++) oak_store4(zp + (R + r) * 4u, z1[r]);
-        #pragma clang loop unroll(full)
-        for (uint32_t r = 0u; r < R; r++) w1[r] = __builtin_elementwise_fma(z1[r], vStep, oak_load4(wp + (R + r) * 4u));
-        #pragma clang loop unroll(full)
-        for (uint32_t r = 0u; r < R; r++) oak_store4(wp + (R + r) * 4u, w1[r]);
+        for (uint32_t j = 0; j < 2u; j++) {
+            float4 m = oak_load4(x + 4u*j);
+            #pragma clang loop unroll(full)
+            for (uint32_t r = 0; r < R; r++) {
+                uint32_t off = 4u*(j*R+r);
+                float4 t = __builtin_elementwise_fma(oak_load4(z+off), pDec, m*credit[r]);
+                oak_store4(z+off, t);
+                oak_store4(w+off, __builtin_elementwise_fma(t, vStep, oak_load4(w+off)));
+            }
+        }
     }
-    float4 ac[6];
-    #pragma clang loop unroll(full)
-    for (uint32_t r = 0u; r < R; r++) ac[r] = splat4(actCr[r]);
-    for (uint32_t b = 0u; b < OAK_UNIT_BLOCKS; b++, xp += 8u, zp += 8u * R, wp += 8u * R) {
-        float4 x0 = oak_load4(xp), x1 = oak_load4(xp + 4u), z0[6], z1[6], w0[6], w1[6];
-        float4 a0 = splat4(0.0f), a1 = a0;
+    uint32_t count = projected ? OAK_UNIT_BLOCKS : 1u;
+    #pragma clang loop unroll(disable)
+    for (uint32_t b = 0; b < count; b++, x += 8u, z += 8u*R, w += 8u*R) {
         #pragma clang loop unroll(full)
-        for (uint32_t r = 0u; r < R; r++) z0[r] = __builtin_elementwise_fma(oak_load4(zp + r * 4u), pDec, rc[r] * x0);
-        #pragma clang loop unroll(full)
-        for (uint32_t r = 0u; r < R; r++) oak_store4(zp + r * 4u, z0[r]);
-        #pragma clang loop unroll(full)
-        for (uint32_t r = 0u; r < R; r++) { w0[r] = __builtin_elementwise_fma(z0[r], vStep, oak_load4(wp + r * 4u)); a0 = __builtin_elementwise_fma(ac[r], w0[r], a0); }
-        #pragma clang loop unroll(full)
-        for (uint32_t r = 0u; r < R; r++) oak_store4(wp + r * 4u, w0[r]);
-        #pragma clang loop unroll(full)
-        for (uint32_t r = 0u; r < R; r++) z1[r] = __builtin_elementwise_fma(oak_load4(zp + (R + r) * 4u), pDec, rc[r] * x1);
-        #pragma clang loop unroll(full)
-        for (uint32_t r = 0u; r < R; r++) oak_store4(zp + (R + r) * 4u, z1[r]);
-        #pragma clang loop unroll(full)
-        for (uint32_t r = 0u; r < R; r++) { w1[r] = __builtin_elementwise_fma(z1[r], vStep, oak_load4(wp + (R + r) * 4u)); a1 = __builtin_elementwise_fma(ac[r], w1[r], a1); }
-        #pragma clang loop unroll(full)
-        for (uint32_t r = 0u; r < R; r++) oak_store4(wp + (R + r) * 4u, w1[r]);
-        uAcc[2u * b] = a0;
-        uAcc[2u * b + 1u] = a1;
-        if (!projected) return;
+        for (uint32_t j = 0; j < 2u; j++) {
+            float4 m = oak_load4(x + 4u*j), total = splat4(0.0f);
+            #pragma clang loop unroll(full)
+            for (uint32_t r = 0; r < R; r++) {
+                uint32_t off = 4u*(j*R+r);
+                float4 t = __builtin_elementwise_fma(oak_load4(z+off), pDec, m*credit[r]);
+                float4 p = __builtin_elementwise_fma(t, vStep, oak_load4(w+off));
+                oak_store4(z+off, t);
+                oak_store4(w+off, p);
+                float4 c = splat4(actCr[r]);
+                total = R == 1u ? c*p : __builtin_elementwise_fma(c,p,total);
+            }
+            uAcc[2u*b+j] = total;
+        }
     }
 }
 static inline __attribute__((always_inline)) float4 backpropBlock4(
@@ -3123,7 +3076,13 @@ void oak_init(uint32_t *state, uint32_t lane, uint32_t env, uint32_t seed, const
     uint32_t obsN = env_obs(env), actions = env_actions(env), box = env_box(env);
     __builtin_memset(a, 0, __builtin_offsetof(OakAgent, cell));
     __builtin_memset(a->cell, 0, (size_t)OAK_TABLE << cellRowShift(box, actions));
-    if (box) __builtin_memset(a->written, 0, sizeof a->written);
+    if (box) {
+        __builtin_memset(a->written, 0, sizeof a->written);
+        __builtin_memset(a->known, 0, sizeof a->known);
+        __builtin_memset(a->observed, 0, sizeof a->observed);
+        __builtin_memset(a->listed, 0, sizeof a->listed);
+        a->localSigma = 1.0f;
+    }
     if (!box) __builtin_memset(a->exactOwner, 0, sizeof a->exactOwner);
     OakGeometry g = oak_geometry(obsN, actions);
     a->g = g; a->betaFloor = 2.0f * oak_log(g.trackingRate);
@@ -3441,7 +3400,13 @@ static __attribute__((noinline, no_stack_protector)) void rotate(OakAgent *a, ui
     }
     a->activeHead = next;
     uint32_t inputs = a->g.inputs;
-    uint32_t count = inputs + (((a->qTried[0] > a->qOpen[0] && a->qTried[0] + a->qOpen[0] <= OAK_PLAN_BUDGET && a->qOpen[1] > a->qTried[1]) || (a->box && a->exactHit >= 1.0f - a->exactHit)) ? OAK_UNIT_BLOCK : OAK_UNITS);
+    int compact;
+    if (a->box) compact = a->exactHit >= 1.0f - a->exactHit;
+    else {
+        int covered = a->qTried[0] > a->qOpen[0] && a->qTried[0] + a->qOpen[0] <= OAK_PLAN_BUDGET && a->qOpen[1] > a->qTried[1];
+        compact = covered || (a->exactHit >= 1.0f - a->g.ridgeFloor && a->qTried[1] > a->qOpen[1]);
+    }
+    uint32_t count = inputs + (compact ? OAK_UNIT_BLOCK : OAK_UNITS);
     if (a->g.features != count) {
         if (!a->projectionIdle) updateProjAllSlow(a, features(a, prevFSlot(a->fSlot)), a->projectionStep);
         a->projectionIdle = 1u;
@@ -3469,46 +3434,177 @@ static __attribute__((noinline, no_stack_protector)) void rotate(OakAgent *a, ui
     }
 }
 
-static inline __attribute__((always_inline)) void applyResponse(OakAgent *a) {
-    uint32_t key = a->responseKey, cell = a->responseCell;
-    if (a->stepCount) {
-        Response *r = a->response + a->priorResponse;
-        uint64_t *written = a->written + (a->priorResponse >> 6u);
-        uint64_t bit = UINT64_C(1) << (a->priorResponse & 63u);
-        if (!(*written & bit) || r->owner != a->priorKey) {
-            *written |= bit;
-            *r = (Response){ .owner = a->priorKey };
-        }
-        float diff = a->td - r->mean;
-        float4 cLo = oak_load4(a->actorCredit), cHi = oak_load4(a->actorCredit+4u);
-        uint32x4_t vAct = vdupq_n_u32(a->actionCount);
-        cLo = select4((lane4)vcltq_u32((uint32x4_t){0,1,2,3},vAct),cLo,splat4(0.0f));
-        cHi = select4((lane4)vcltq_u32((uint32x4_t){4,5,6,7},vAct),cHi,splat4(0.0f));
-        float power = oak_sum4(cLo*cLo+cHi*cHi);
-        if (power > 0.0f && isfinite(power)) {
-            float n = r->weight + power;
-            if (r->weight > 0.0f) {
-                r->mean = keepFinite(r->mean, r->mean + diff * (power * oak_rcp_fast_s(n)));
-                r->energy = keepFinite(r->energy, r->energy + power * a->invActions * diff * diff);
-                if (r->energy > 0.0f) {
-                    float4 step = splat4(OAK_ACTION_SCALE * diff * oak_rsqrt_pos_s(r->energy));
-                    float4 w = oak_load4(r->offset), high=oak_load4(r->offset+4u);
-                    oak_store4(r->offset, oak_keepFinite4(w, w + step * cLo));
-                    oak_store4(r->offset + 4u, oak_keepFinite4(high, high + step * cHi));
-                }
-            } else r->mean = a->td;
-            r->weight = keepFinite(r->weight, n);
-        }
+static inline __attribute__((always_inline)) void learnResponse(Response *rows, uint64_t *written, uint32_t cell, uint32_t key, float signal, float invActions, float4 lo, float4 hi) {
+    float power = oak_sum4(lo * lo + hi * hi);
+    Response *r = rows + cell;
+    uint64_t *group = written + (cell >> 6u);
+    uint64_t bit = UINT64_C(1) << (cell & 63u);
+    if (!(*group & bit) || r->owner != key) {
+        *group |= bit;
+        *r = (Response){ .owner = key };
     }
-    a->priorResponse = cell; a->priorKey = key;
-    const Response *r = a->response + cell;
-    int hit = (a->written[cell >> 6u] & (UINT64_C(1) << (cell & 63u))) && r->owner == key;
+    if (!(power > 0.0f && isfinite(power))) return;
+    float diff = signal - r->mean;
+    float n = r->weight + power;
+    if (r->weight > 0.0f) {
+        r->mean = keepFinite(r->mean, r->mean + diff * (power * oak_rcp_fast_s(n)));
+        r->energy = keepFinite(r->energy, r->energy + power * invActions * diff * diff);
+        if (r->energy > 0.0f) {
+            float4 step = splat4(OAK_ACTION_SCALE * diff * oak_rsqrt_pos_s(r->energy));
+            float4 w0 = oak_load4(r->offset), w1 = oak_load4(r->offset + 4u);
+            oak_store4(r->offset, oak_keepFinite4(w0, w0 + step * lo));
+            oak_store4(r->offset + 4u, oak_keepFinite4(w1, w1 + step * hi));
+        }
+    } else r->mean = signal;
+    r->weight = keepFinite(r->weight, n);
+}
+
+static inline int responseHit(const Response *rows, const uint64_t *used, uint32_t index, uint32_t key) {
+    return (used[index >> 6u] & (UINT64_C(1) << (index & 63u))) && rows[index].owner == key;
+}
+
+static inline uint32_t preciseKey(const OakAgent *a, const float *obs) {
+    uint32x4_t bins = vdupq_n_u32(0);
+    uint32_t n = a->observationCount, i = 0u;
+    for (; i + 4u <= n; i += 4u) {
+        uint32x4_t w = vreinterpretq_u32_f32(vld1q_f32(obs + i));
+        w = vmulq_n_u32(veorq_u32(w, vshrq_n_u32(w, 16)), 0x85ebca6bu);
+        bins = vmlaq_u32(bins, veorq_u32(w, vshrq_n_u32(w, 13)), vld1q_u32(a->hashWeight + i));
+    }
+    uint32_t key = a->hashPower + vaddvq_u32(bins);
+    for (; i < n; i++) {
+        uint32_t w;
+        __builtin_memcpy(&w, obs + i, sizeof w);
+        w ^= w >> 16u; w *= 0x85EBCA6Bu; w ^= w >> 13u;
+        key += w * a->hashWeight[i];
+    }
+    return key;
+}
+
+static inline __attribute__((always_inline)) void learnTransition(OakAgent *a, uint32_t key, uint32x4_t n, float4 lo, float4 hi) {
+    float4 gain = splat4(oak_rcp_fast_s(a->localSigma));
+    uint32_t previous = a->previousPrecise;
+    uint32_t tag = __builtin_rotateleft32(a->previousPreciseKey * 0x9E3779B9u, 13) ^ key;
+    uint32_t ix = tableCell(tag, OAK_HIST_BITS);
+    __builtin_prefetch(a->transition + ix, 0, 3);
+    Transition *r = &a->pending;
+    if (a->stepCount > 1u) {
+        uint32_t last = a->transitionIndex;
+        a->transition[last] = *r;
+        a->observed[last >> 6u] |= UINT64_C(1) << (last & 63u);
+    }
+    a->transitionIndex = ix;
+    float4 act0 = select4((lane4)vcltq_u32((uint32x4_t){0, 1, 2, 3}, n), oak_load4(a->actionSignal), splat4(0.0f));
+    float4 act1 = select4((lane4)vcltq_u32((uint32x4_t){4, 5, 6, 7}, n), oak_load4(a->actionSignal + 4u), splat4(0.0f));
+    float4 dx = lo * gain, dy = hi * gain;
+    float effort = oak_sum4(dx * dx + dy * dy);
+    float4 gx = splat4(0.0f), gy = gx;
+    if (!(a->observed[ix >> 6u] & (UINT64_C(1) << (ix & 63u))) || a->transition[ix].key != tag) {
+        *r = (Transition){ .key = tag };
+    } else {
+        *r = a->transition[ix];
+        float4 step0 = act0 - oak_load4(r->act), step1 = act1 - (float4){r->act[4], r->act[5], 0.0f, 0.0f};
+        float dd = oak_sum4(step0 * step0 + step1 * step1);
+        float scale = a->sampleNoise;
+        float4 v0 = oak_load4(r->tangent), v1 = (float4){r->tangent[4], r->tangent[5], 0.0f, 0.0f};
+        float error = (a->reward - r->last) - oak_sum4(v0 * step0 + v1 * step1);
+        float sensitivity = dd > 0.0f ? oak_rcp_fast_s(dd) : 0.0f;
+        float4 gainDirect = splat4(finiteOrZero(error * sensitivity));
+        v0 = oak_keepFinite4(v0, v0 + gainDirect * step0);
+        v1 = oak_keepFinite4(v1, v1 + gainDirect * step1);
+        oak_store4(r->tangent, v0); r->tangent[4] = v1.x; r->tangent[5] = v1.y;
+        float4 weight = splat4(scale * scale);
+        gx = (splat4(1.0f) - act0 * act0) * v0 * weight;
+        gy = (splat4(1.0f) - act1 * act1) * v1 * weight;
+    }
+    r->last = a->reward;
+    oak_store4(r->act, act0); r->act[4] = act1.x; r->act[5] = act1.y;
+    Response *detail = a->detail + previous;
+    if (!responseHit(a->detail, a->known, previous, a->previousPreciseKey)) {
+        a->known[previous >> 6u] |= UINT64_C(1) << (previous & 63u);
+        *detail = (Response){ .owner = a->previousPreciseKey };
+    }
+    detail->weight = keepFinite(detail->weight, detail->weight + effort);
+    float sq = oak_sum4(gx * gx + gy * gy);
+    detail->energy = keepFinite(detail->energy, detail->energy + sq * a->invActions);
+    if (detail->energy > 0.0f) {
+        float4 step = splat4(OAK_ACTION_SCALE * oak_rsqrt_pos_s(detail->energy));
+        float4 v0 = oak_load4(detail->offset), v1 = oak_load4(detail->offset + 4u);
+        oak_store4(detail->offset, oak_keepFinite4(v0, v0 + gx * step));
+        oak_store4(detail->offset + 4u, oak_keepFinite4(v1, v1 + gy * step));
+    }
+    uint32_t k = a->sequenceCell;
+    Correction *t = a->sequence + k;
+    uint64_t mask = UINT64_C(1) << (k & 63u);
+    uint64_t *active = a->listed + (k >> 6u);
+    if (!(*active & mask) || t->owner != a->priorSequence) {
+        *active |= mask;
+        *t = (Correction){ .owner = a->priorSequence };
+    }
+    if (sq > 0.0f && isfinite(sq)) {
+        t->energy = keepFinite(t->energy, t->energy + sq);
+        float4 v = oak_load4(t->sum);
+        oak_store4(t->sum, oak_keepFinite4(v, v + gx));
+        t->sum[4] = keepFinite(t->sum[4], t->sum[4] + gy.x);
+        t->sum[5] = keepFinite(t->sum[5], t->sum[5] + gy.y);
+    }
+}
+
+static __attribute__((noinline, no_stack_protector)) void applyResponse(OakAgent *a, const float *obs) {
+    uint32_t key = preciseKey(a, obs);
+    uint32_t cell = tableCell(key, OAK_EXACT_BITS);
+    __builtin_prefetch(a->detail + cell, 0, 3);
+    uint32_t slot = a->stepCount % OAK_TAP_LEVELS;
+    uint32_t power = 1;
+    for (uint32_t j = 0; j < OAK_TAP_LEVELS; j++) power *= 0x9E3779B9u;
+    uint32_t seq = key + a->priorSequence * 0x9E3779B9u - power * a->trail[slot];
+    a->trail[slot] = key;
+    uint32_t leafIndex = tableCell(seq, OAK_HIST_BITS);
+    __builtin_prefetch(a->sequence + leafIndex, 0, 3);
+    if (a->stepCount) {
+        uint32x4_t n = vdupq_n_u32(a->actionCount);
+        float4 lo = select4((lane4)vcltq_u32((uint32x4_t){0, 1, 2, 3}, n), oak_load4(a->actorCredit), splat4(0.0f));
+        float4 hi = select4((lane4)vcltq_u32((uint32x4_t){4, 5, 6, 7}, n), oak_load4(a->actorCredit + 4u), splat4(0.0f));
+        learnResponse(a->response, a->written, a->priorResponse, a->priorKey, a->td, a->invActions, lo, hi);
+        learnTransition(a, key, n, lo, hi);
+    }
+    a->priorSequence = seq;
+    a->sequenceCell = leafIndex;
+    a->priorResponse = a->responseCell;
+    a->priorKey = a->responseKey;
+    a->previousPrecise = cell;
+    a->previousPreciseKey = key;
+    int hit = responseHit(a->response, a->written, a->responseCell, a->responseKey);
     a->exactHit = keepFinite(a->exactHit, a->exactHit + a->g.trackingRate * ((float)hit - a->exactHit));
     if (hit) {
+        const Response *r = a->response + a->responseCell;
         for (uint32_t d = 0; d < OAK_CELL_STRIDE; d += 4u) {
-            float4 mean = oak_load4(a->logit + d);
-            oak_store4(a->logit + d, oak_keepFinite4(mean,mean + oak_load4(r->offset + d)));
+            float4 m = oak_load4(a->logit + d);
+            oak_store4(a->logit + d, oak_keepFinite4(m, m + oak_load4(r->offset + d)));
         }
+    }
+    a->localSigma = 1.0f;
+    if (responseHit(a->detail, a->known, cell, key)) {
+        const Response *r = a->detail + cell;
+        float effort = 1.0f + r->weight * a->invActions;
+        a->localSigma = oak_rsqrt_pos_s(effort);
+        float4 prior = splat4(oak_rcp_fast_s(effort));
+        float4 global = (splat4(2.0f) - prior) * prior, local = splat4(1.0f) - prior;
+        for (uint32_t d = 0; d < OAK_CELL_STRIDE; d += 4u) {
+            float4 m = oak_load4(a->logit + d);
+            float4 pred = global * m + local * oak_load4(r->offset + d);
+            oak_store4(a->logit + d, oak_keepFinite4(m, pred));
+        }
+    }
+    const Correction *t = a->sequence + leafIndex;
+    if ((a->listed[leafIndex >> 6u] & (UINT64_C(1) << (leafIndex & 63u))) && t->owner == seq) {
+        float4 x = oak_load4(t->sum), y = {t->sum[4], t->sum[5], 0.0f, 0.0f};
+        float evidence = oak_sum4(x * x + y * y);
+        float agreement = evidence > 0.0f ? evidence * oak_rcp_fast_s(evidence + t->energy) : 0.0f;
+        float gain = t->energy > 0.0f ? agreement * OAK_ACTION_SCALE * oak_rsqrt_pos_s(t->energy * a->invActions) : 0.0f;
+        float4 m = oak_load4(a->logit), h = oak_load4(a->logit + 4u);
+        oak_store4(a->logit, oak_keepFinite4(m, __builtin_elementwise_fma(splat4(gain), x, m)));
+        oak_store4(a->logit + 4u, oak_keepFinite4(h, __builtin_elementwise_fma(splat4(gain), y, h)));
     }
 }
 static inline void improvePolicy(OakAgent *a) {
@@ -3531,7 +3627,7 @@ __attribute__((noinline)) void oak_act(uint32_t *state, uint32_t lane, uint32_t 
     a->prevInvStep = a->invStep; a->invStep = step < OAK_FEATURE_TIMESCALE ? INV_VISITS[step + 1u] : 1.0f / ((float)step + 1.0f);
     perceive(a, obs);
     evaluate(a);
-    if (a->box) applyResponse(a);
+    if (a->box) applyResponse(a, obs);
     else if (step > 0u) {
         learnTablesFast(a);
         improvePolicy(a);
@@ -3553,6 +3649,18 @@ static inline int oakForkActive(uint32_t *dst, const uint32_t *src) {
         uint64_t group = a->written[index >> 6u];
         b->written[index >> 6u] = group;
         if (group & (UINT64_C(1) << (index & 63u))) b->response[index] = a->response[index];
+        index = a->previousPrecise;
+        group = a->known[index >> 6u];
+        b->known[index >> 6u] = group;
+        if (group & (UINT64_C(1) << (index & 63u))) b->detail[index] = a->detail[index];
+        index = a->sequenceCell;
+        group = a->listed[index >> 6u];
+        b->listed[index >> 6u] = group;
+        if (group & (UINT64_C(1) << (index & 63u))) b->sequence[index] = a->sequence[index];
+        index = a->transitionIndex;
+        group = a->observed[index >> 6u];
+        b->observed[index >> 6u] = group;
+        if (group & (UINT64_C(1) << (index & 63u))) b->transition[index] = a->transition[index];
         return 1;
     }
     return 0;
