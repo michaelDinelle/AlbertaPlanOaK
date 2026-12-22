@@ -1,7 +1,13 @@
 #!/bin/sh
 set -eu
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-RECORDING="${1:-$ROOT/.oak-benchmarks/$(cat "$ROOT/best")}"
+if [ "$#" -eq 0 ]; then
+  id=$(cat "$ROOT/best")
+  suite="$ROOT/.oak-benchmarks/suite-$id"
+  if [ -f "$suite" ]; then id=$(cat "$suite"); fi
+  set -- "$ROOT/.oak-benchmarks/$id"
+fi
+RECORDING="$1"
 cd "$RECORDING/source/Sources"
 INPUTS="$(shasum -a 256 ../../oak *.h *.c envs/*.c "$ROOT/frontend/native/build.sh" "$ROOT/frontend/native/oak_bundler.c" "$ROOT/frontend/wasm/bundle_format.h"
 find envs -type f -name '*.h' -exec shasum -a 256 {} + | LC_ALL=C sort)"

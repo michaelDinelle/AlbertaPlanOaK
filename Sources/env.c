@@ -559,11 +559,7 @@ uint32_t env_extraWords(uint32_t env, uint32_t steps) {
 #define OAK_ENV_SPEC(sym, family, instance, name_, obs_, actions_, box_, seedStart_, words_, extra) { name_, #family, CATEGORY_##family, instance, ENV_##sym, obs_, actions_, box_, seedStart_, words_ },
 static const EnvSpec TABLE[] = { OAK_ENV_LIST(OAK_ENV_SPEC) };
 
-#ifndef OAK_FLEET_COUNT
-#define OAK_FLEET_COUNT OAK_ENV_COUNT
-#endif
-_Static_assert(OAK_FLEET_COUNT > 0 && OAK_FLEET_COUNT <= OAK_ENV_COUNT, "");
-const uint32_t OAK_ENV_TABLE_COUNT = OAK_FLEET_COUNT;
+const uint32_t OAK_ENV_TABLE_COUNT = OAK_ENV_COUNT;
 
 const EnvSpec *env_at(uint32_t index) { return &TABLE[index]; }
 

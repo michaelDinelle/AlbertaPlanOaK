@@ -62,7 +62,13 @@ async function recordedEngine(root: string): Promise<RecordedEngine> {
   return engine;
 }
 
-const bestId = async (): Promise<string> => (await readFile(BEST, 'utf8')).trim();
+async function selection() {
+  const best = (await readFile(BEST, 'utf8')).trim();
+  const path = join(BENCH, `suite-${best}`);
+  const current = await present(path) ? (await readFile(path, 'utf8')).trim() : best;
+  if (!/^[a-f0-9]{40}$/.test(current)) throw new Error('Invalid suite recording');
+  return { best, current };
+}
 
 const metas = new Map<string, { stamp: number; meta: Promise<Meta> }>();
 async function cachedMeta(root: string): Promise<Meta | null> {
@@ -501,14 +507,15 @@ async function textRecordings(root: string, selected: Meta) {
 }
 
 async function runs(): Promise<RunIndexEntry[]> {
-  const best = await bestId(), horizon = (await meta(join(BENCH, best))).steps;
+  const { best, current } = await selection(), horizon = (await meta(join(BENCH, current))).steps;
   const entries = await Promise.all((await readdir(BENCH, { withFileTypes: true })).filter(entry => entry.isDirectory() && !entry.name.startsWith('.')).map(async directory => {
     const id = directory.name;
     const m = await cachedMeta(join(BENCH, id));
     if (!m || m.policy !== 'oak' || m.steps !== horizon || m.timingOnly) return null;
     const textReady = Boolean(await textRecordings(join(BENCH, id), m));
-    return { id, textReady, envIds: m.envSchedule.map(e => e.envId), steps: m.steps, startedAt: m.startedAt, inFlight: m.finishedAt === undefined, policy: m.policy, role: id === best ? 'best' : null } satisfies RunIndexEntry;
+    return { id, current: id === current, textReady, envIds: m.envSchedule.map(e => e.envId), steps: m.steps, startedAt: m.startedAt, inFlight: m.finishedAt === undefined, policy: m.policy, role: id === best ? 'best' : null } satisfies RunIndexEntry;
   }));
+  if (!entries.some(entry => entry?.current && !entry.inFlight)) throw new Error('Incomplete suite recording');
   return entries.filter((entry): entry is NonNullable<typeof entry> => entry !== null).sort((a, b) => b.startedAt.localeCompare(a.startedAt) || b.id.localeCompare(a.id));
 }
 
@@ -691,8 +698,7 @@ watch(resolve(import.meta.dir, 'src'), { recursive: true }, () => {
 await workerFile('tape.worker.js');
 
 async function warmStartup(): Promise<void> {
-  const best = await bestId();
-  const root = join(BENCH, best);
+  const root = join(BENCH, (await selection()).current);
   const [m, baselineText] = await Promise.all([
     cachedMeta(root),
     readFile(join(root, JUDGE_FILE), 'utf8'),
@@ -809,7 +815,7 @@ const server = Bun.serve({
   idleTimeout: 0,
   routes: {
     '/': index,
-    '/api/catalog': async req => Response.json((await recordedEngine(await runRoot(new URL(req.url).searchParams.get('run') ?? await bestId()))).catalog),
+    '/api/catalog': async req => Response.json((await recordedEngine(await runRoot(new URL(req.url).searchParams.get('run') ?? (await selection()).current))).catalog),
     '/api/runs': async () => Response.json(await runs()),
     '/api/runs/:id/text': async (req, server) => {
       const url = new URL(req.url);

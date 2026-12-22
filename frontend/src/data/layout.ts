@@ -38,6 +38,7 @@ export interface RunIndexEntry {
   textReady: boolean;
   policy: Policy;
   role: 'best' | null;
+  current: boolean;
 }
 
 export interface Recording {

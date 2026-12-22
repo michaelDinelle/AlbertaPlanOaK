@@ -51,7 +51,7 @@ export const baselineId = (run: Recording | null, policy: Policy, envId: string 
   policy === 'oak' ? run?.id ?? null : envId === null ? null : run?.baselines[policy]?.[envId] ?? null;
 
 const runLabel = (run: RunIndexEntry): string =>
-  [formatDate(run.startedAt), run.role === 'best' ? 'best' : null, run.inFlight ? 'live' : null, run.id.slice(0, 7), `${run.envIds.length} configurations · ${formatStep(run.steps)} steps`]
+  [formatDate(run.startedAt), run.role ?? (run.current ? 'current' : null), run.inFlight ? 'live' : null, run.id.slice(0, 7), `${run.envIds.length} configurations · ${formatStep(run.steps)} steps`]
     .filter((part) => part !== null)
     .join(' · ');
 
@@ -125,7 +125,7 @@ export function App() {
 
   useEffect(() => {
     if (s.runId !== null || s.runs === null) return;
-    const pick = s.runs.find((candidate) => candidate.role === 'best') ?? s.runs.find((candidate) => candidate.policy === 'oak');
+    const pick = s.runs.find((candidate) => candidate.current);
     if (pick !== undefined) patch({ runId: pick.id });
   }, [s.runs, s.runId]);
 

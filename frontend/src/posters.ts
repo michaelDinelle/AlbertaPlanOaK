@@ -55,7 +55,7 @@ export async function renderPosters(names: readonly string[]): Promise<void> {
   const failed: string[] = [], began = performance.now();
   let written = 0;
   try {
-    const runId = new URLSearchParams(location.search).get('run') ?? (await fetchRuns()).find(run => run.role === 'best')!.id;
+    const runId = new URLSearchParams(location.search).get('run') ?? (await fetchRuns()).find(run => run.current)!.id;
     const [catalog, recording] = await Promise.all([fetchCatalog(runId), fetchSummary(runId)]);
     const canvas = document.body.appendChild(document.createElement('canvas'));
     const renderer = new THREE.WebGPURenderer({ canvas, antialias: false, alpha: false, powerPreference: 'high-performance' });
