@@ -65,10 +65,33 @@ typedef struct { float q[4], policy[3], value; } CellRow32A4;
 typedef struct { float policy[3], value; } BoxCellRow16;
 typedef struct { float policy[6], pad, value; } BoxCellRow32;
 typedef struct { float offset[OAK_CELL_STRIDE], mean, energy, weight; uint32_t owner; } Response;
-typedef struct { uint32_t key; float last, act[OAK_POLICY_MAX], tangent[OAK_POLICY_MAX]; } Transition;
+typedef struct { uint32_t key; float last, act[OAK_POLICY_MAX]; } Transition;
+typedef struct { float tangent[OAK_POLICY_MAX]; } Direction;
+_Static_assert(sizeof(Transition) == 32u, "");
 typedef struct { float sum[OAK_POLICY_MAX], energy; uint32_t owner; } Correction;
 typedef struct { uint8_t count[OAK_POLICY_MAX]; uint16_t owner; } Votes;
 typedef struct { uint32_t owner; float count[OAK_POLICY_MAX]; } VoteTotal;
+typedef struct { float energy, gain; } Confidence;
+typedef struct {
+    uint32_t position[OAK_CONTEXT_LEVELS][OAK_POLICY_MAX], orders;
+    float vote[OAK_POLICY_MAX], posterior[OAK_POLICY_MAX];
+} Assessment;
+typedef struct { uint32_t key, path, scope; } Binding;
+typedef struct { uint32_t key, familiar; float visits, changes; } Landmark;
+typedef struct { float gain, misses, energy, hits; } Influence;
+typedef struct { float hits, misses; } Reliability;
+typedef struct { uint32_t key, start, path, scope; float salience; } Passage;
+typedef struct { uint32_t cue, path, local; } Recall;
+typedef struct {
+    Passage recent[OAK_JOURNEY];
+    Recall hit[OAK_JOURNEY];
+    uint32_t queries[OAK_JOURNEY], staged[2u * OAK_JOURNEY], scan[OAK_SENSORS];
+    uint32_t steps, arrivals, matches, path, head, phase, plans, selected, familiar;
+    uint32_t pairs, forward, reverse, scope, witness, scans, bound;
+    Reliability accuracy[OAK_RELATIONS];
+    float probability;
+} Retrieval;
+
 _Static_assert(sizeof(Votes) == 8u && OAK_CONTEXT_BINS >= (1u << 16u), "");
 _Static_assert(sizeof(Correction) == 32u, "");
 typedef struct { float q[OAK_POLICY_MAX]; uint32_t owner; uint16_t visits[OAK_POLICY_MAX]; } TableRowHead;
@@ -108,7 +131,8 @@ typedef struct {
     Channel actorMeta[OAK_HEADS];
     float4 tailMean, tailSecond, tailAlpha, tailTrace, tailEnergy;
     _Alignas(16) float projectionStep[OAK_UNITS / 2u], projBias[OAK_UNITS / 2u], projGradSq[OAK_UNITS / 2u];
-    uint32_t hashWeight[OAK_OBSERVATION_LIMIT], delayKey[OAK_DELAY_LINE], delayPair[OAK_DELAY_LINE];
+    uint32_t hashWeight[OAK_OBSERVATION_LIMIT];
+    uint32x2_t taps[2u * OAK_DELAY_LINE];
     float chCorr[OAK_OBSERVATION_LIMIT];
     uint32_t lastValue[OAK_OBSERVATION_LIMIT], component[OAK_CH_CELLS];
     uint32_t reuseIndex;
@@ -127,10 +151,16 @@ typedef struct {
     uint32_t previousPrecise, previousPreciseKey;
     float localSigma, sampleNoise;
     uint32_t trail[OAK_TAP_LEVELS], priorSequence, sequenceCell;
-    uint32_t contextFound[OAK_CONTEXT_LEVELS], contextCell[OAK_CONTEXT_LEVELS], prefix, contextTag[OAK_CONTEXT_LEVELS];
+    uint32_t contextFound[OAK_CONTEXT_LEVELS], contextCell[OAK_CONTEXT_LEVELS], prefix, contextTag[OAK_CONTEXT_LEVELS], contextAt, contextReady;
     uint32_t pastState[OAK_DELAY_LINE], power[OAK_CONTEXT_LEVELS];
     uint32_t transitionIndex;
+    Assessment correction;
+    uint32_t junction, segment;
+    float traffic;
+    Retrieval recall;
     Transition pending;
+    Direction change;
+    uint32_t mixed;
     _Alignas(128) union {
         CellRow chCell[OAK_CH_CELLS];
         CellRow32 chCell32[OAK_CH_CELLS];
@@ -153,12 +183,22 @@ typedef struct {
             _Alignas(128) Response detail[OAK_EXACT];
             _Alignas(128) uint64_t observed[OAK_HIST/64u];
             _Alignas(128) Transition transition[OAK_HIST];
+            _Alignas(128) Direction learned[OAK_HIST];
+            _Alignas(128) uint64_t revised[OAK_HIST/64u];
             _Alignas(128) uint64_t listed[OAK_HIST/64u];
             _Alignas(128) Correction sequence[OAK_HIST];
             _Alignas(128) Votes context[OAK_CONTEXT_LEVELS][OAK_CONTEXT_BINS];
             _Alignas(128) VoteTotal wide[OAK_CONTEXT_LEVELS][OAK_HIST];
             _Alignas(128) uint64_t contextValid[OAK_CONTEXT_LEVELS][OAK_CONTEXT_BINS/64u];
             _Alignas(128) uint64_t known[OAK_EXACT / 64u];
+            _Alignas(128) Confidence confidence[OAK_CONTEXT_LEVELS][OAK_ORDER_BINS];
+            _Alignas(128) uint64_t bound[OAK_CONTEXT_BINS / 64u];
+            _Alignas(128) Binding cueBook[OAK_CONTEXT_BINS];
+            Landmark heads[OAK_HIST];
+            uint32_t ends[OAK_HIST];
+            Confidence hazard[OAK_HIST];
+            Influence trust[OAK_HIST];
+            VoteTotal endings[OAK_HIST];
         };
         struct {
             uint64_t activeExact[OAK_EXACT / 64u], activeHistory[OAK_HIST / 64u];
@@ -571,36 +611,34 @@ static inline __attribute__((always_inline)) float4 trace7Chunk(
 
 #define OAK_FNV 0x01000193u
 
+static inline uint32x4_t bindTaps(uint32x4_t v, uint32_t m) {
+    uint32_t t = OAK_TUPLES_MAX + 2u * OAK_OBSERVATION_LIMIT + 1u + m;
+    uint32x4_t keys = { t, t + OAK_TAP_LEVELS, t + 1u, t + 1u + OAK_TAP_LEVELS };
+    return mixHash4(vmulq_n_u32(veorq_u32(vmulq_n_u32(keys, 0x9E3779B9u), v), OAK_FNV));
+}
+
 static inline __attribute__((always_inline)) uint32_t encodeTaps(OakAgent *a, uint32_t key, uint32_t *restrict taps) {
     a->tapKey = key;
-    if (a->delayLive == 0u) return 0u;
-    uint32_t step = a->stepCount, mask = OAK_DELAY_LINE - 1u;
-    uint32_t lag[8], pair[8];
+    if (!a->delayLive) return 0u;
+    _Static_assert(OAK_TAP_LEVELS == 7u, "");
+    const uint32x2_t *p = a->taps + (a->stepCount & (OAK_DELAY_LINE - 1u));
+    uint32x2_t t[OAK_TAP_LEVELS];
     #pragma clang loop unroll(full)
-    for (uint32_t m = 0u; m < OAK_TAP_LEVELS; m++) {
-        uint32_t past = (step - OAK_TAP_LAG(m)) & mask;
-        lag[m] = a->delayKey[past]; pair[m] = a->delayPair[past];
-    }
-    lag[7] = 0u; pair[7] = UINT32_MAX;
-    if (vmaxvq_u32(vorrq_u32(vld1q_u32(lag),vld1q_u32(lag+4u)))==0u) return 0u;
-    uint32x4_t tap0 = { OAK_TUPLES_MAX + 2u * OAK_OBSERVATION_LIMIT + 1u, OAK_TUPLES_MAX + 2u * OAK_OBSERVATION_LIMIT + 2u, OAK_TUPLES_MAX + 2u * OAK_OBSERVATION_LIMIT + 3u, OAK_TUPLES_MAX + 2u * OAK_OBSERVATION_LIMIT + 4u };
-    uint32x4_t tap1 = vaddq_u32(tap0, vdupq_n_u32(4u)), vTapOff = vdupq_n_u32(OAK_TAP_LEVELS);
-    uint32x4_t cl0 = mixHash4(vmulq_n_u32(veorq_u32(vmulq_n_u32(tap0, 0x9E3779B9u), vld1q_u32(lag)), 0x01000193u));
-    uint32x4_t cl1 = mixHash4(vmulq_n_u32(veorq_u32(vmulq_n_u32(tap1, 0x9E3779B9u), vld1q_u32(lag + 4u)), 0x01000193u));
-    uint32x4_t cp0 = mixHash4(vmulq_n_u32(veorq_u32(vmulq_n_u32(vaddq_u32(tap0, vTapOff), 0x9E3779B9u), vld1q_u32(pair)), 0x01000193u));
-    uint32x4_t cp1 = mixHash4(vmulq_n_u32(veorq_u32(vmulq_n_u32(vaddq_u32(tap1, vTapOff), 0x9E3779B9u), vld1q_u32(pair + 4u)), 0x01000193u));
-    if (vminvq_u32(vminq_u32(vld1q_u32(pair),vld1q_u32(pair+4u)))!=0u) {
-        vst2q_u32(taps, ((uint32x4x2_t){{cl0,cp0}}));
-        vst2q_u32(taps+6u, ((uint32x4x2_t){{vextq_u32(cl0,cl1,3),vextq_u32(cp0,cp1,3)}}));
+    for (uint32_t i = 0; i < OAK_TAP_LEVELS; i++) t[i] = p[OAK_DELAY_LINE - OAK_TAP_LAG(i)];
+    uint32x4_t x = vcombine_u32(t[0], t[1]), y = vcombine_u32(t[2], t[3]);
+    uint32x4_t z = vcombine_u32(t[4], t[5]), w = vcombine_u32(t[5], t[6]);
+    if (!vmaxvq_u32(x | y | z | w)) return 0u;
+    uint32x4_t s0 = bindTaps(x, 0u), s1 = bindTaps(y, 2u), s2 = bindTaps(z, 4u), s3 = bindTaps(w, 5u);
+    if (vminvq_u32(vminq_u32(vminq_u32(x,y), vminq_u32(z,w)))) {
+        vst1q_u32(taps, s0); vst1q_u32(taps + 4u, s1); vst1q_u32(taps + 8u, s2); vst1q_u32(taps + 10u, s3);
         return OAK_TAPS;
     }
-    uint32_t cLag[8], cPair[8], live = 0u;
-    vst1q_u32(cLag, cl0); vst1q_u32(cLag + 4u, cl1);
-    vst1q_u32(cPair, cp0); vst1q_u32(cPair + 4u, cp1);
+    uint32_t live = 0u, cells[OAK_TAPS];
+    vst1q_u32(cells, s0); vst1q_u32(cells + 4u, s1); vst1q_u32(cells + 8u, s2); vst1q_u32(cells + 10u, s3);
     #pragma clang loop unroll(full)
-    for (uint32_t m = 0u; m < OAK_TAP_LEVELS; m++) {
-        taps[live] = cLag[m]; live += lag[m] != 0u;
-        taps[live] = cPair[m]; live += pair[m] != 0u;
+    for (uint32_t i = 0; i < OAK_TAP_LEVELS; i++) {
+        taps[live] = cells[2u*i]; live += t[i][0] != 0u;
+        taps[live] = cells[2u*i + 1u]; live += t[i][1] != 0u;
     }
     return live;
 }
@@ -932,8 +970,9 @@ static __attribute__((noinline, no_stack_protector, preserve_none)) void perceiv
             float4 vRidge = splat4(ridge);
             const uint32_t *restrict weight = a->hashWeight;
             if (levels == 2u) {
+                _Static_assert(OAK_OBSERVATION_LIMIT % 4u == 0u, "");
                 Trace2 *restrict t2 = a->trace2;
-                float *restrict tr0 = traces, *restrict tr1 = traces + obsN;
+                float *tr0 = traces, *tr1 = traces + obsN;
                 float corr = sqrtf(fmaxf(a->obsCorr, 0.0f));
                 float4 vR0 = splat4(TRACE_RATE_2[0]), vR1 = splat4(TRACE_RATE_2[1]);
                 float4 vR = { TRACE_RATE_2[0], TRACE_RATE_2[1], TRACE_RATE_2[0], TRACE_RATE_2[0] }, vQ = (vOne - vR) * splat4(corr);
@@ -956,16 +995,18 @@ static __attribute__((noinline, no_stack_protector, preserve_none)) void perceiv
                 float4 vTrack = splat4(g.trackingRate), vMaxCorr = vZero, vOneMinusRate = splat4(omr), vRa = splat4(ra);
                 if (__builtin_expect(doCtrl, 1)) {
                     uint32x4_t vStep4 = { 0u, 1u, 2u, 3u };
-                    uint32x4_t vIdxHash = vmulq_n_u32(vaddq_u32(vdupq_n_u32(OAK_TUPLES_MAX + OAK_OBSERVATION_LIMIT + 1u), vStep4), 0x9E3779B9u);
-                    uint32x4_t vIdxStep = vdupq_n_u32(4u * 0x9E3779B9u);
-                    for (o = 0u; o < bulk; o += 4u, t2++, vIdxHash = vaddq_u32(vIdxHash, vIdxStep)) {
-                        float4 st = oak_load4(x + o);
+                    for (o = a->obsStride; o;) {
+                        o -= 4u;
+                        uint32x4_t vIdxHash = vmulq_n_u32(vaddq_u32(vdupq_n_u32(OAK_TUPLES_MAX + OAK_OBSERVATION_LIMIT + 1u + o), vStep4), 0x9E3779B9u);
                         uint32x4_t w = vld1q_u32(weight + o);
-                        float4 l0 = oak_load4(t2->l[0]), l1 = oak_load4(t2->l[1]);
-                        float4 v0 = __builtin_elementwise_fma(vR0, st - l0, l0);
-                        float4 v1 = __builtin_elementwise_fma(vR1, st - l1, l1);
-                        oak_store4(t2->l[0], v0); oak_store4(tr0 + o, v0);
-                        oak_store4(t2->l[1], v1); oak_store4(tr1 + o, v1);
+                        lane4 active = (lane4)vtstq_u32(w, w);
+                        float4 st = select4(active, oak_load4(x + o), vZero);
+                        float4 l0 = oak_load4(t2[o >> 2u].l[0]), l1 = oak_load4(t2[o >> 2u].l[1]);
+                        float4 u = select4(active, st, tailStd);
+                        float4 v0 = __builtin_elementwise_fma(vR0, u - l0, l0);
+                        float4 v1 = __builtin_elementwise_fma(vR1, u - l1, l1);
+                        oak_store4(t2[o >> 2u].l[0], v0); oak_store4(tr0 + o, v0);
+                        oak_store4(t2[o >> 2u].l[1], v1); oak_store4(tr1 + o, select4(active, v1, vZero));
                         uint32x4_t fc0 = (uint32x4_t)cellCode4(v0 * vI0, 1u);
                         uint32x4_t fc1 = (uint32x4_t)cellCode4(v1 * vI1, 1u);
                         f0 = vmlaq_u32(f0, fc0, w); c0 = vmlaq_u32(c0, coarseOf4(fc0), w);
@@ -975,7 +1016,7 @@ static __attribute__((noinline, no_stack_protector, preserve_none)) void perceiv
                         uint32_t b32 = vget_lane_u32(vreinterpret_u32_u8(b8), 0);
                         __builtin_memcpy(bins + o, &b32, sizeof b32);
                         f0Lanes = vmlaq_u32(f0Lanes, fc, w); c0Lanes = vmlaq_u32(c0Lanes, coarseOf4(fc), w);
-                        float4 p4 = oak_load4(previous + o), vc = oak_load4(chCorr + o);
+                        float4 p4 = select4(active, oak_load4(previous + o), vZero), vc = oak_load4(chCorr + o);
                         vc = __builtin_elementwise_fma(vTrack, st * p4 - vc, vc);
                         oak_store4(chCorr + o, vc); vMaxCorr = __builtin_elementwise_max(vMaxCorr, vc);
                         oak_store4(crBase + o, __builtin_elementwise_fma(vRa, st - p4, vOneMinusRate * oak_load4(crBase + o)));
@@ -988,14 +1029,17 @@ static __attribute__((noinline, no_stack_protector, preserve_none)) void perceiv
                     }
                 } else {
                     uint32x4_t vStep4 = { 0u, 1u, 2u, 3u };
-                    for (o = 0u; o < bulk; o += 4u, t2++) {
-                        float4 st = oak_load4(x + o);
+                    for (o = a->obsStride; o;) {
+                        o -= 4u;
                         uint32x4_t w = vld1q_u32(weight + o);
-                        float4 l0 = oak_load4(t2->l[0]), l1 = oak_load4(t2->l[1]);
-                        float4 v0 = __builtin_elementwise_fma(vR0, st - l0, l0);
-                        float4 v1 = __builtin_elementwise_fma(vR1, st - l1, l1);
-                        oak_store4(t2->l[0], v0); oak_store4(tr0 + o, v0);
-                        oak_store4(t2->l[1], v1); oak_store4(tr1 + o, v1);
+                        lane4 active = (lane4)vtstq_u32(w, w);
+                        float4 st = select4(active, oak_load4(x + o), vZero);
+                        float4 l0 = oak_load4(t2[o >> 2u].l[0]), l1 = oak_load4(t2[o >> 2u].l[1]);
+                        float4 u = select4(active, st, tailStd);
+                        float4 v0 = __builtin_elementwise_fma(vR0, u - l0, l0);
+                        float4 v1 = __builtin_elementwise_fma(vR1, u - l1, l1);
+                        oak_store4(t2[o >> 2u].l[0], v0); oak_store4(tr0 + o, v0);
+                        oak_store4(t2[o >> 2u].l[1], v1); oak_store4(tr1 + o, select4(active, v1, vZero));
                         uint32x4_t fc0 = (uint32x4_t)cellCode4(v0 * vI0, 1u);
                         uint32x4_t fc1 = (uint32x4_t)cellCode4(v1 * vI1, 1u);
                         f0 = vmlaq_u32(f0, fc0, w); c0 = vmlaq_u32(c0, coarseOf4(fc0), w);
@@ -1006,7 +1050,7 @@ static __attribute__((noinline, no_stack_protector, preserve_none)) void perceiv
                         __builtin_memcpy(bins + o, &b32, sizeof b32);
                         f0Lanes = vmlaq_u32(f0Lanes, fc, w); c0Lanes = vmlaq_u32(c0Lanes, coarseOf4(fc), w);
                         if (doFastCorr) {
-                            float4 p4 = oak_load4(previous + o), vc = oak_load4(chCorr + o);
+                            float4 p4 = select4(active, oak_load4(previous + o), vZero), vc = oak_load4(chCorr + o);
                             vc = __builtin_elementwise_fma(vTrack, st * p4 - vc, vc);
                             oak_store4(chCorr + o, vc); vMaxCorr = __builtin_elementwise_max(vMaxCorr, vc);
                         }
@@ -1024,50 +1068,9 @@ static __attribute__((noinline, no_stack_protector, preserve_none)) void perceiv
                     }
                 }
                 float maxCorr = vmaxvq_f32((float32x4_t)vMaxCorr);
-                uint32_t f0Tail = 0u, c0Tail = 0u, exactTail = 0u;
-                if (rest > 0u) {
-                    float4 st = tailStd;
-                    uint32x4_t w = vld1q_u32(weight + bulk);
-                    float4 l0 = oak_load4(t2->l[0]), l1 = oak_load4(t2->l[1]);
-                    float4 v0 = __builtin_elementwise_fma(vR0, st - l0, l0);
-                    float4 v1 = __builtin_elementwise_fma(vR1, st - l1, l1);
-                    oak_store4(t2->l[0], v0); tr0[bulk] = v0.x; if (rest > 1u) tr0[bulk + 1u] = v0.y; if (rest > 2u) tr0[bulk + 2u] = v0.z;
-                    oak_store4(t2->l[1], v1); tr1[bulk] = v1.x; if (rest > 1u) tr1[bulk + 1u] = v1.y; if (rest > 2u) tr1[bulk + 2u] = v1.z;
-                    uint32x4_t fc0 = (uint32x4_t)cellCode4(v0 * vI0, 1u);
-                    uint32x4_t fc1 = (uint32x4_t)cellCode4(v1 * vI1, 1u);
-                    f0 = vmlaq_u32(f0, fc0, w); c0 = vmlaq_u32(c0, coarseOf4(fc0), w);
-                    f1 = vmlaq_u32(f1, fc1, w); c1 = vmlaq_u32(c1, coarseOf4(fc1), w);
-                    uint32_t start = bulk, live = obsN - start;
-                    uint32x4_t active = vcltq_u32((uint32x4_t){0u,1u,2u,3u},vdupq_n_u32(live));
-                    float4 x4 = select4((lane4)active,oak_load4(x+start),splat4(0.0f));
-                    uint32x4_t fine = (uint32x4_t)cellCode4(x4,1u);
-                    uint32x4_t weight4 = vld1q_u32(weight+start);
-                    uint8x8_t b8 = vmovn_u16(vcombine_u16(vmovn_u32(fine),vdup_n_u16(0u)));
-                    uint32_t b32 = vget_lane_u32(vreinterpret_u32_u8(b8),0);
-                    __builtin_memcpy(bins+start,&b32,sizeof b32);
-                    f0Lanes = vmlaq_u32(f0Lanes,fine,weight4);
-                    c0Lanes = vmlaq_u32(c0Lanes,coarseOf4(fine),weight4);
-                    if (doFastCorr) {
-                        float4 p4 = select4((lane4)active,oak_load4(previous+start),splat4(0.0f));
-                        float4 vc = oak_load4(chCorr+start);
-                        vc = __builtin_elementwise_fma(vTrack,x4*p4-vc,vc);
-                        oak_store4(chCorr+start,vc);
-                        maxCorr = fmaxf(maxCorr,vmaxvq_f32((float32x4_t)vc));
-                        if (doCtrl) oak_store4(crBase+start,__builtin_elementwise_fma(vRa,x4-p4,vOneMinusRate*oak_load4(crBase+start)));
-                    }
-                    float4 y4 = { obs[start], live>1u ? obs[start+1u] : 0.0f, live>2u ? obs[start+2u] : 0.0f, 0.0f };
-                    uint32x4_t wb = vreinterpretq_u32_f32((float32x4_t)y4);
-                    if (doExact) {
-                        uint32x4_t idx4 = vaddq_u32(vdupq_n_u32(OAK_TUPLES_MAX+OAK_OBSERVATION_LIMIT+1u+start),(uint32x4_t){0u,1u,2u,3u});
-                        uint32x4_t h = vmulq_n_u32(veorq_u32(vmulq_n_u32(idx4,0x9E3779B9u),vSelf),OAK_FNV);
-                        vst1q_u32(cells+tuples+start,mixHash4(vmulq_n_u32(veorq_u32(h,wb),OAK_FNV)));
-                    } else wb &= vdupq_n_u32(OAK_RESPONSE_MASK);
-                    wb = vmulq_n_u32(veorq_u32(wb,vshrq_n_u32(wb,16)),0x85EBCA6Bu);
-                    exactLanes = vmlaq_u32(exactLanes,veorq_u32(wb,vshrq_n_u32(wb,13)),weight4);
-                }
                 fineSum[0] = vaddvq_u32(f0); coarseSum[0] = vaddvq_u32(c0);
                 fineSum[1] = vaddvq_u32(f1); coarseSum[1] = vaddvq_u32(c1);
-                encodeFinish(a, x, fineSum, coarseSum, settledSum, vaddvq_u32(f0Lanes) + f0Tail, vaddvq_u32(c0Lanes) + c0Tail, vaddvq_u32(exactLanes) + exactTail, maxCorr, rate, doExact, doFastCorr);
+                encodeFinish(a, x, fineSum, coarseSum, settledSum, vaddvq_u32(f0Lanes), vaddvq_u32(c0Lanes), vaddvq_u32(exactLanes), maxCorr, rate, doExact, doFastCorr);
                 encoded = 1;
             } else {
                 float4 vMoment = splat4(momentRate), vSettle = splat4(settleRate), vQuarter = splat4(OAK_ELIGIBILITY_DECAY * OAK_ELIGIBILITY_DECAY);
@@ -1206,9 +1209,10 @@ static inline __attribute__((always_inline)) void evaluateTail(OakAgent *a, OakG
     a->qCellAct = a->action;
 }
 
-static inline __attribute__((always_inline)) void evalCells64Body(const CellRow *restrict tab, const CellRow *restrict chTab, const uint8_t *restrict bins, uint32_t obsN, const uint32_t *restrict idx, uint32_t base, uint32_t n, uint32_t actions, float *restrict val, float4 *restrict pL, float4 *restrict pH, float4 *restrict qL, float4 *restrict qH) {
+typedef struct { float4 low, highValue, qLow, qHigh; } CellRead;
+_Static_assert(OAK_POLICY_MAX < 8u, "");
+static inline __attribute__((always_inline)) CellRead evalCells64Body(const CellRow *restrict tab, const CellRow *restrict chTab, const uint8_t *restrict bins, uint32_t obsN, const uint32_t *restrict idx, uint32_t base, uint32_t n, uint32_t actions) {
     float4 pl0 = splat4(0.0f), pl1 = pl0, ql0 = pl0, ql1 = pl0, qh0 = pl0, qh1 = pl0;
-    qh0.w = *val;
     uint32_t o = 0u;
     const CellRow *ch = chTab;
     #pragma clang loop unroll_count(4)
@@ -1237,7 +1241,7 @@ static inline __attribute__((always_inline)) void evalCells64Body(const CellRow 
         t++;
     }
     float4 qh = qh0 + qh1;
-    *val = qh.w;
+    float value = qh.w;
     #pragma clang loop unroll_count(4)
         for (; t + 2u <= n; t += 2u) {
         const CellRow *s0 = tab + idx[t], *s1 = tab + idx[t + 1u];
@@ -1250,19 +1254,18 @@ static inline __attribute__((always_inline)) void evalCells64Body(const CellRow 
         pl0 += oak_load4(s->policy); ql0 += oak_load4(s->q); qh += oak_load4(s->q + 4u);
     }
     float4 pl = pl0 + pl1;
-    *pL = pl;
-    *pH = actions == 5u ? (float4){ -(pl.x + pl.y + pl.z + pl.w), 0.0f, 0.0f, 0.0f } : (float4){ qh.z, -(pl.x + pl.y + pl.z + pl.w + qh.z), 0.0f, 0.0f };
-    *qL = ql0 + ql1; *qH = qh;
+    float4 high = actions == 5u ? (float4){ -(pl.x + pl.y + pl.z + pl.w), 0.0f, 0.0f, 0.0f } : (float4){ qh.z, -(pl.x + pl.y + pl.z + pl.w + qh.z), 0.0f, 0.0f };
+    high.w = value;
+    return (CellRead){pl, high, ql0 + ql1, qh};
 }
-static __attribute__((noinline, no_stack_protector)) void evalCells64A5(const CellRow *restrict tab, const CellRow *restrict chTab, const uint8_t *restrict bins, uint32_t obsN, const uint32_t *restrict idx, uint32_t base, uint32_t n, float *restrict val, float4 *restrict pL, float4 *restrict pH, float4 *restrict qL, float4 *restrict qH) {
-    evalCells64Body(tab, chTab, bins, obsN, idx, base, n, 5u, val, pL, pH, qL, qH);
+static __attribute__((noinline, no_stack_protector)) CellRead evalCells64A5(const CellRow *restrict tab, const CellRow *restrict chTab, const uint8_t *restrict bins, uint32_t obsN, const uint32_t *restrict idx, uint32_t base, uint32_t n) {
+    return evalCells64Body(tab, chTab, bins, obsN, idx, base, n, 5u);
 }
-static __attribute__((noinline, no_stack_protector)) void evalCells64A6(const CellRow *restrict tab, const CellRow *restrict chTab, const uint8_t *restrict bins, uint32_t obsN, const uint32_t *restrict idx, uint32_t base, uint32_t n, float *restrict val, float4 *restrict pL, float4 *restrict pH, float4 *restrict qL, float4 *restrict qH) {
-    evalCells64Body(tab, chTab, bins, obsN, idx, base, n, 6u, val, pL, pH, qL, qH);
+static __attribute__((noinline, no_stack_protector)) CellRead evalCells64A6(const CellRow *restrict tab, const CellRow *restrict chTab, const uint8_t *restrict bins, uint32_t obsN, const uint32_t *restrict idx, uint32_t base, uint32_t n) {
+    return evalCells64Body(tab, chTab, bins, obsN, idx, base, n, 6u);
 }
-static __attribute__((noinline, no_stack_protector)) void evalCells32(const CellRow32 *restrict tab, const CellRow32 *restrict chTab, const uint8_t *restrict bins, uint32_t obsN, const uint32_t *restrict idx, uint32_t base, uint32_t n, float *restrict val, float4 *restrict pL, float4 *restrict qL) {
+static __attribute__((noinline, no_stack_protector)) CellRead evalCells32(const CellRow32 *restrict tab, const CellRow32 *restrict chTab, const uint8_t *restrict bins, uint32_t obsN, const uint32_t *restrict idx, uint32_t base, uint32_t n) {
     float4 pl0 = splat4(0.0f), pl1 = pl0, ql0 = pl0, ql1 = pl0;
-    ql0.w = *val;
     uint32_t o = 0u;
     const CellRow32 *ch = chTab;
     #pragma clang loop unroll_count(4)
@@ -1288,7 +1291,7 @@ static __attribute__((noinline, no_stack_protector)) void evalCells32(const Cell
         pl0 += oak_load4(s->policy); ql0 += oak_load4(s->q);
         t++;
     }
-    *val = ql0.w + ql1.w;
+    float value = ql0.w + ql1.w;
     #pragma clang loop unroll_count(4)
         for (; t + 2u <= n; t += 2u) {
         const CellRow32 *s0 = tab + idx[t], *s1 = tab + idx[t + 1u];
@@ -1299,11 +1302,10 @@ static __attribute__((noinline, no_stack_protector)) void evalCells32(const Cell
         const CellRow32 *s = tab + idx[t];
         pl0 += oak_load4(s->policy); ql0 += oak_load4(s->q);
     }
-    *pL = pl0 + pl1; *qL = ql0 + ql1;
+    return (CellRead){.low = pl0 + pl1, .highValue = {0,0,0,value}, .qLow = ql0 + ql1};
 }
-static __attribute__((noinline, no_stack_protector)) void evalCells16(const CellRow16 *restrict tab, const CellRow16 *restrict chTab, const uint8_t *restrict bins, uint32_t obsN, const uint32_t *restrict idx, uint32_t base, uint32_t n, float *restrict val, float4 *restrict pL, float4 *restrict qL) {
+static __attribute__((noinline, no_stack_protector)) CellRead evalCells16(const CellRow16 *restrict tab, const CellRow16 *restrict chTab, const uint8_t *restrict bins, uint32_t obsN, const uint32_t *restrict idx, uint32_t base, uint32_t n) {
     float4 acc0 = splat4(0.0f), acc1 = acc0;
-    acc0.z = *val;
     uint32_t o = 0u;
     const CellRow16 *ch = chTab;
     #pragma clang loop unroll_count(4)
@@ -1327,7 +1329,7 @@ static __attribute__((noinline, no_stack_protector)) void evalCells16(const Cell
         acc0 += oak_load4(s->q);
         t++;
     }
-    *val = acc0.z + acc1.z;
+    float value = acc0.z + acc1.z;
     #pragma clang loop unroll_count(4)
         for (; t + 2u <= n; t += 2u) {
         const CellRow16 *s0 = tab + idx[t], *s1 = tab + idx[t + 1u];
@@ -1338,12 +1340,10 @@ static __attribute__((noinline, no_stack_protector)) void evalCells16(const Cell
         acc0 += oak_load4(s->q);
     }
     float4 tot = acc0 + acc1;
-    *qL = (float4){ tot.x, tot.y, 0.0f, 0.0f };
-    *pL = (float4){ tot.w, -tot.w, 0.0f, 0.0f };
+    return (CellRead){.low = {tot.w, -tot.w}, .highValue = {0,0,0,value}, .qLow = {tot.x, tot.y}};
 }
-static __attribute__((noinline, no_stack_protector)) void evalCells32A4(const CellRow32A4 *restrict tab, const CellRow32A4 *restrict chTab, const uint8_t *restrict bins, uint32_t obsN, const uint32_t *restrict idx, uint32_t base, uint32_t n, float *restrict val, float4 *restrict pL, float4 *restrict qL) {
+static __attribute__((noinline, no_stack_protector)) CellRead evalCells32A4(const CellRow32A4 *restrict tab, const CellRow32A4 *restrict chTab, const uint8_t *restrict bins, uint32_t obsN, const uint32_t *restrict idx, uint32_t base, uint32_t n) {
     float4 ql0 = splat4(0.0f), ql1 = ql0, pv0 = ql0, pv1 = ql0;
-    pv0.w = *val;
     uint32_t o = 0u;
     const CellRow32A4 *ch = chTab;
     #pragma clang loop unroll_count(4)
@@ -1369,7 +1369,7 @@ static __attribute__((noinline, no_stack_protector)) void evalCells32A4(const Ce
         ql0 += oak_load4(s->q); pv0 += oak_load4(s->policy);
         t++;
     }
-    *val = pv0.w + pv1.w;
+    float value = pv0.w + pv1.w;
     #pragma clang loop unroll_count(4)
         for (; t + 2u <= n; t += 2u) {
         const CellRow32A4 *s0 = tab + idx[t], *s1 = tab + idx[t + 1u];
@@ -1382,10 +1382,10 @@ static __attribute__((noinline, no_stack_protector)) void evalCells32A4(const Ce
     }
     float4 pTot = pv0 + pv1;
     pTot.w = -(pTot.x + pTot.y + pTot.z);
-    *pL = pTot; *qL = ql0 + ql1;
+    return (CellRead){.low = pTot, .highValue = {0,0,0,value}, .qLow = ql0 + ql1};
 }
-static __attribute__((noinline, no_stack_protector)) void evalCellsBox16(const BoxCellRow16 *restrict tab, const float *restrict chVal, const uint8_t *restrict bins, uint32_t obsN, const uint32_t *restrict idx, uint32_t tuples, float *restrict val, float4 *restrict pL) {
-    float cv = *val;
+static __attribute__((noinline, no_stack_protector)) CellRead evalCellsBox16(const BoxCellRow16 *restrict tab, const float *restrict chVal, const uint8_t *restrict bins, uint32_t obsN, const uint32_t *restrict idx, uint32_t tuples) {
+    float cv = 0.0f;
     for (uint32_t o = 0u; o < obsN; o++) cv += chVal[o * OAK_CH_BINS + bins[o]];
     float4 pv0 = splat4(0.0f), pv1 = pv0;
     pv0.w = cv;
@@ -1400,12 +1400,12 @@ static __attribute__((noinline, no_stack_protector)) void evalCellsBox16(const B
         pv0 += oak_load4(s->policy);
     }
     float4 pv = pv0 + pv1;
-    *val = pv.w;
+    float value = pv.w;
     pv.w = 0.0f;
-    *pL = pv;
+    return (CellRead){.low = pv, .highValue = {0,0,0,value}};
 }
-static __attribute__((noinline, no_stack_protector)) void evalCellsBox32(const BoxCellRow32 *restrict tab, const float *restrict chVal, const uint8_t *restrict bins, uint32_t obsN, const uint32_t *restrict idx, uint32_t tuples, float *restrict val, float4 *restrict pL, float4 *restrict pH) {
-    float cv = *val;
+static __attribute__((noinline, no_stack_protector)) CellRead evalCellsBox32(const BoxCellRow32 *restrict tab, const float *restrict chVal, const uint8_t *restrict bins, uint32_t obsN, const uint32_t *restrict idx, uint32_t tuples) {
+    float cv = 0.0f;
     for (uint32_t o = 0u; o < obsN; o++) cv += chVal[o * OAK_CH_BINS + bins[o]];
     float4 pl = splat4(0.0f), ph = splat4(0.0f);
     ph.w = cv;
@@ -1414,7 +1414,7 @@ static __attribute__((noinline, no_stack_protector)) void evalCellsBox32(const B
         const BoxCellRow32 *s = tab + idx[t];
         pl += oak_load4(s->policy); ph += oak_load4(s->policy + 4u);
     }
-    *val = ph.w; *pL = pl; *pH = ph;
+    return (CellRead){.low = pl, .highValue = ph};
 }
 
 static __attribute__((noinline, no_stack_protector, preserve_none)) void evaluate(OakAgent *a) {
@@ -1430,21 +1430,23 @@ static __attribute__((noinline, no_stack_protector, preserve_none)) void evaluat
     else if (rows == 4u) evalLinearSpec(vw, p0, current, count, 4u, &currentValue, logits);
     else if (rows == 5u) evalLinearSpec(vw, p0, current, count, 5u, &currentValue, logits);
     else evalLinearSpec(vw, p0, current, count, 6u, &currentValue, logits);
-    float previousValue = a->previousValue, cellVal = 0.0f;
-    float4 cellLow = splat4(0.0f), cellHigh = cellLow, qLow = cellLow, qHigh = cellLow;
+    float previousValue = a->previousValue;
+    CellRead cells;
     const uint8_t *curBins = a->obsBin + a->slot * OAK_OBSERVATION_LIMIT;
     uint32_t cellCount = base + a->tapCount[a->slot];
     uint32_t prevCount = base + obsN + a->tapCount[1u - a->slot];
     if (!a->box) {
-        if (actions <= 2u) evalCells16(a->cell16, a->chCell16, curBins, obsN, curCells, base, cellCount, &cellVal, &cellLow, &qLow);
-        else if (actions == 3u) evalCells32(a->cell32, a->chCell32, curBins, obsN, curCells, base, cellCount, &cellVal, &cellLow, &qLow);
-        else if (actions == 4u) evalCells32A4(a->cell32a4, a->chCell32a4, curBins, obsN, curCells, base, cellCount, &cellVal, &cellLow, &qLow);
-        else if (actions == 5u) evalCells64A5(a->cell, a->chCell, curBins, obsN, curCells, base, cellCount, &cellVal, &cellLow, &cellHigh, &qLow, &qHigh);
-        else evalCells64A6(a->cell, a->chCell, curBins, obsN, curCells, base, cellCount, &cellVal, &cellLow, &cellHigh, &qLow, &qHigh);
+        if (actions <= 2u) cells = evalCells16(a->cell16, a->chCell16, curBins, obsN, curCells, base, cellCount);
+        else if (actions == 3u) cells = evalCells32(a->cell32, a->chCell32, curBins, obsN, curCells, base, cellCount);
+        else if (actions == 4u) cells = evalCells32A4(a->cell32a4, a->chCell32a4, curBins, obsN, curCells, base, cellCount);
+        else if (actions == 5u) cells = evalCells64A5(a->cell, a->chCell, curBins, obsN, curCells, base, cellCount);
+        else cells = evalCells64A6(a->cell, a->chCell, curBins, obsN, curCells, base, cellCount);
     } else {
-        if (actions <= 3u) evalCellsBox16(a->boxCell16, a->chVal, curBins, obsN, curCells, tuples, &cellVal, &cellLow);
-        else evalCellsBox32(a->boxCell32, a->chVal, curBins, obsN, curCells, tuples, &cellVal, &cellLow, &cellHigh);
+        if (actions <= 3u) cells = evalCellsBox16(a->boxCell16, a->chVal, curBins, obsN, curCells, tuples);
+        else cells = evalCellsBox32(a->boxCell32, a->chVal, curBins, obsN, curCells, tuples);
     }
+    float4 cellLow = cells.low, cellHigh = cells.highValue, qLow = cells.qLow, qHigh = cells.qHigh;
+    float cellVal = cells.highValue.w;
     a->cellVal = cellVal;
     currentValue += cellVal;
     if (a->stepCount > 0u) previousValue = a->priorValue;
@@ -1482,29 +1484,21 @@ static inline uint32_t untriedActions(const TableRowHead *row, uint32_t actions)
 static inline uint32_t untriedActions32(const HistRow32 *row, uint32_t actions) { return ~visitedActions32(row) & ((1u << actions) - 1u); }
 static inline uint32_t knownUntried(const TableRowHead *row, uint32_t tag, uint32_t actions) { return row->owner == tag ? untriedActions(row, actions) : (1u << actions) - 1u; }
 static inline uint32_t knownUntried32(const HistRow32 *row, uint32_t tag, uint32_t actions) { return row->owner == tag ? untriedActions32(row, actions) : (1u << actions) - 1u; }
-static inline float triedValue(const TableRowHead *row, uint32_t tried) {
-    uint32x4_t bits = vdupq_n_u32(tried), low = vmovl_u16(vget_low_u16(laneBit16)), high = vmovl_u16(vget_high_u16(laneBit16));
+static inline float visitedMax(const TableRowHead *row, uint32_t actions) {
     float32x4_t none = vdupq_n_f32(-INFINITY);
-    float32x4_t lo = vbslq_f32(vtstq_u32(bits, low), vld1q_f32(row->q), none);
-    float32x4_t hi = vbslq_f32(vtstq_u32(bits, high), vcombine_f32(vld1_f32(row->q + 4u), vget_low_f32(none)), none);
-    float best = vmaxnmvq_f32(vmaxnmq_f32(lo, hi));
-    return best == -INFINITY ? 0.0f : best;
-}
-static inline float triedValue32(const HistRow32 *row, uint32_t tried) {
-    uint32x4_t bits = vdupq_n_u32(tried), low = vmovl_u16(laneBit16_4);
-    float best = vmaxnmvq_f32(vbslq_f32(vtstq_u32(bits, low), vld1q_f32(row->q), vdupq_n_f32(-INFINITY)));
-    return best == -INFINITY ? 0.0f : best;
+    uint32x4_t lo = vmovl_u16(vld1_u16(row->visits));
+    float32x4_t q = vbslq_f32(vceqzq_u32(lo), none, vld1q_f32(row->q));
+    if (actions > 4u) {
+        uint32_t hi;
+        __builtin_memcpy(&hi, row->visits + 4u, sizeof hi);
+        uint16x4_t v = vreinterpret_u16_u32((uint32x2_t){hi, 0u});
+        float32x4_t right = vcombine_f32(vld1_f32(row->q + 4u), vget_low_f32(none));
+        q = vmaxnmq_f32(q, vbslq_f32(vceqzq_u32(vmovl_u16(v)), none, right));
+    }
+    return vmaxnmvq_f32(q);
 }
 static inline float triedValueDirect(const TableRowHead *row, uint32_t actions) {
-    uint16x8_t v; __builtin_memcpy(&v, (const char *)row + __builtin_offsetof(TableRowHead, visits) + sizeof row->visits - sizeof v, sizeof v);
-    uint16x8_t nz = vtstq_u16(v, v), sh = vextq_u16(nz, nz, 2);
-    uint32x4_t vAct = vdupq_n_u32(actions);
-    uint32x4_t mLo = vandq_u32(vreinterpretq_u32_s32(vmovl_s16(vreinterpret_s16_u16(vget_low_u16(sh)))), vcltq_u32((uint32x4_t){ 0u, 1u, 2u, 3u }, vAct));
-    uint32x4_t mHi = vandq_u32(vreinterpretq_u32_s32(vmovl_s16(vreinterpret_s16_u16(vget_high_u16(sh)))), vcltq_u32((uint32x4_t){ 4u, 5u, 6u, 7u }, vAct));
-    float32x4_t none = vdupq_n_f32(-INFINITY);
-    float32x4_t lo = vbslq_f32(mLo, vld1q_f32(row->q), none);
-    float32x4_t hi = vbslq_f32(mHi, vcombine_f32(vld1_f32(row->q + 4u), vget_low_f32(none)), none);
-    float best = vmaxnmvq_f32(vmaxnmq_f32(lo, hi));
+    float best = visitedMax(row, actions);
     return best == -INFINITY ? 0.0f : best;
 }
 static inline uint32_t nearestDistance(const HistRow *row, uint32_t actions) {
@@ -1638,27 +1632,32 @@ static inline __attribute__((always_inline)) void learnTableKey(OakAgent *a, uin
             }
         }
         uint32_t idx = a->stepCount & (OAK_DELAY_LINE - 1u);
-        a->delayKey[idx] = 0u; a->delayPair[idx] = 0u;
+        a->taps[idx] = a->taps[OAK_DELAY_LINE + idx] = vdup_n_u32(0u);
         if (a->delayLive > 0u) a->delayLive--;
         a->qUnder = 0u;
         return;
     }
     TableRowHead *successor = tableRow(a, key, next);
     if (prevClaimed) claimRow(a, key, previous, row, previousTag);
-    uint32_t nextTried = successor->owner == nextTag ? visitedActions(successor) & ((1u << actions) - 1u) : 0u;
+    uint32_t nextTried = 0u;
+    float nextBest = 0.0f;
+    if (successor->owner == nextTag) {
+        float v = visitedMax(successor, actions);
+        nextTried = key == 0u ? (uint32_t)(v != -INFINITY) : visitedActions(successor);
+        nextBest = v == -INFINITY ? 0.0f : v;
+    }
     if (key == 0u) {
         if (!skipHit) {
             uint32_t hit = !prevClaimed || nextTried != 0u;
             a->exactHit = keepFinite(a->exactHit, a->exactHit + a->g.trackingRate * ((hit ? 1.0f : 0.0f) - a->exactHit));
         }
         uint32_t idx = a->stepCount & (OAK_DELAY_LINE - 1u);
-        uint32_t cur = nextTried != 0u ? a->tapKey : 0u, prevKey = a->delayKey[(a->stepCount - 1u) & (OAK_DELAY_LINE - 1u)];
-        a->delayKey[idx] = cur;
-        a->delayPair[idx] = (cur != 0u && prevKey != 0u) ? ((cur ^ prevKey * 0x01000193u) * 0x01000193u) : 0u;
+        uint32_t cur = nextTried != 0u ? a->tapKey : 0u, prevKey = a->taps[OAK_DELAY_LINE + idx - 1u][0];
+        uint32_t pair = cur && prevKey ? (cur ^ prevKey * OAK_FNV) * OAK_FNV : 0u;
+        a->taps[idx] = a->taps[OAK_DELAY_LINE + idx] = (uint32x2_t){cur, pair};
         if (cur != 0u) a->delayLive = OAK_DELAY_LINE; else if (a->delayLive > 0u) a->delayLive--;
     }
     uint32_t nextUntried = ~nextTried & ((1u << actions) - 1u);
-    float nextBest = triedValue(successor, nextTried);
     uint32_t rawV = row->visits[act], seen = rawV & VISIT_COUNT, firstTry = seen == 0u;
     uint32_t trackModel = a->exactHit >= a->g.ridgeFloor && a->qTried[0] < OAK_EXACT;
     uint32_t wasUnder = (key == 0u && trackModel && !firstTry && seen < OAK_DYNA_QUEUE) ? 1u : 0u;
@@ -1747,9 +1746,16 @@ static inline __attribute__((always_inline)) void learnHistTable32(OakAgent *a) 
     uint32_t prevClaimed = row->owner != previousTag;
     if (prevClaimed) claimRowHist32(a, row, previousTag);
     uint32_t mask = (1u << actions) - 1u;
-    uint32_t nextTried = successor->owner == nextTag ? visitedActions32(successor) & mask : 0u;
-    uint32_t nextUntried = ~nextTried & mask;
-    float nextBest = triedValue32(successor, nextTried);
+    uint32_t nextUntried = 1u;
+    float nextBest = 0.0f;
+    if (successor->owner == nextTag) {
+        uint16x4_t missing = vceqz_u16(vld1_u16(successor->visits));
+        uint64_t bits = vget_lane_u64(vreinterpret_u64_u16(missing), 0);
+        nextUntried = (bits << ((4u-actions) * 16u)) != 0u;
+        uint32x4_t absent = vreinterpretq_u32_s32(vmovl_s16(vreinterpret_s16_u16(missing)));
+        float best = vmaxnmvq_f32(vbslq_f32(absent, vdupq_n_f32(-INFINITY), vld1q_f32(successor->q)));
+        nextBest = best == -INFINITY ? 0.0f : best;
+    }
     uint32_t rawV = row->visits[act], seen = rawV & VISIT_COUNT, firstTry = seen == 0u;
     uint32_t prevUntried = untriedActions32(row, actions);
     if (firstTry) {
@@ -1829,7 +1835,7 @@ static inline __attribute__((always_inline)) void learnTablesFast(OakAgent *a) {
         a->exactOwner[previous] = previousTag;
         if (__builtin_expect(a->exactHit < a->g.ridgeFloor, 1)) {
             uint32_t idx = a->stepCount & (OAK_DELAY_LINE - 1u);
-            a->delayKey[idx] = 0u; a->delayPair[idx] = 0u;
+            a->taps[idx] = a->taps[OAK_DELAY_LINE + idx] = vdup_n_u32(0u);
             if (a->delayLive > 0u) a->delayLive--;
             a->qUnder = 0u;
             return;
@@ -2879,7 +2885,7 @@ static __attribute__((noinline, no_stack_protector, preserve_none)) void learn(O
     int fused = 0;
     if (tdEff != 0.0f) {
         float dVal = fabsf(tdEff) * oak_sqrt_ub_s(valTau);
-        if (__builtin_expect((valTau - valTau) == 0.0f && valTau <= OAK_F32_GUARD_HI && dVal <= OAK_F32_GUARD_HI && a->valBound <= OAK_F32_GUARD_HI, 1)) { a->valBound += dVal; fused = 1; }
+        if (__builtin_expect(valTau <= OAK_F32_GUARD_HI && dVal <= OAK_F32_GUARD_HI && a->valBound <= OAK_F32_GUARD_HI, 1)) { a->valBound += dVal; fused = 1; }
         else { a->valBound = 0.0f; addRowSlowGroups(a, tdEff); }
     }
     if (fused) advanceValueFast(a, tdEff, a->td, metaInvAge);
@@ -2902,7 +2908,7 @@ static __attribute__((noinline, no_stack_protector, preserve_none)) void learn(O
     float actorStep = a->actorStep, a2 = actorStep * actorStep, qStep = a->qCellStep, policyStep = 0.0f;
     uint32_t qAct = a->qCellAct, head = a->learner;
     float ubSq;
-    int xOk = (xSq - xSq) == 0.0f && xSq <= OAK_F32_GUARD_HI;
+    int xOk = xSq <= OAK_F32_GUARD_HI;
     if (__builtin_expect(xOk && rMax <= OAK_F32_GUARD_HI, 1)) {
         float4 vPDec = splat4(pDecS), vXn = splat4(xNorm), vEps = splat4(OAK_F32_ROUND_TIGHT), vFpt = splat4((float)totalPolicyTuples);
         float4 zLo = select4(rowLo, __builtin_elementwise_fma(vPDec, oak_load4(a->pTraceNorm), absLo * vXn) * vEps, vZ);
@@ -2918,8 +2924,7 @@ static __attribute__((noinline, no_stack_protector, preserve_none)) void learn(O
     float4 uAcc[2u * OAK_UNIT_BLOCKS];
     if (__builtin_expect(actorStep != 0.0f, 1)) {
         float dPol = fabsf(actorStep) * a->pTraceBound * OAK_F32_ROUND_WIDE;
-        int exactFuse = xOk && (ubSq - ubSq) == 0.0f &&
-                        ((fabsf(actorStep) <= 1.0f && ubSq <= OAK_F32_UNIT_WIDE) || (a2 >= OAK_F32_GUARD_MIN && a2 * ubSq <= OAK_F32_UNIT_WIDE)) &&
+        int exactFuse = ((fabsf(actorStep) <= 1.0f && ubSq <= OAK_F32_UNIT_WIDE) || (a2 >= OAK_F32_GUARD_MIN && a2 * ubSq <= OAK_F32_UNIT_WIDE)) &&
                         dPol <= OAK_F32_GUARD_HI && a->polBound[head] <= OAK_F32_GUARD_HI;
         float4 pDec = splat4(pDecS);
         if (__builtin_expect(exactFuse, 1)) {
@@ -3062,12 +3067,20 @@ void oak_init(uint32_t *state, uint32_t lane, uint32_t env, uint32_t seed, const
     if (box) {
         __builtin_memset(a->written, 0, sizeof a->written);
         __builtin_memset(a->known, 0, sizeof a->known);
+        __builtin_memset(a->confidence, 0, sizeof a->confidence);
+        if (actions > 1u) {
+            __builtin_memset(a->bound, 0, sizeof a->bound);
+            __builtin_memset(a->heads, 0, sizeof a->heads);
+            __builtin_memset(a->ends, 0, sizeof a->ends);
+            __builtin_memset(a->hazard, 0, sizeof a->hazard);
+        }
         __builtin_memset(a->contextValid, 0, sizeof a->contextValid);
         for (uint32_t j = 0u; j < OAK_CONTEXT_LEVELS; j++) {
             a->power[j] = 1u;
             for (uint32_t z = 0u; z < OAK_CONTEXT_ORDER(j); z++) a->power[j] *= 0x9E3779B9u;
         }
         __builtin_memset(a->observed, 0, sizeof a->observed);
+        __builtin_memset(a->revised, 0, sizeof a->revised);
         __builtin_memset(a->listed, 0, sizeof a->listed);
         a->localSigma = 1.0f;
     }
@@ -3396,7 +3409,7 @@ static __attribute__((noinline, no_stack_protector)) void rotate(OakAgent *a, ui
     }
     a->coveredActions = compact;
     a->transfer = a->reuse > 0 && (a->qTried[0] >= OAK_EXACT || a->qOpen[0] > OAK_PLAN_BUDGET);
-    if (a->transfer && a->exactHit < 1.0f - a->exactHit) compact = 1;
+    if (a->transfer && (a->exactHit < 1.0f - a->exactHit || a->qTried[0] > a->qOpen[0])) compact = 1;
     uint32_t count = inputs + (compact ? OAK_UNIT_BLOCK : OAK_UNITS);
     if (a->g.features != count) {
         if (!a->projectionIdle) updateProjAllSlow(a, features(a, prevFSlot(a->fSlot)), a->projectionStep);
@@ -3479,6 +3492,26 @@ static inline uint32_t voteSize(const Votes *v) {
     return v->count[0] == UINT8_MAX ? UINT32_MAX : vaddlv_u8(x);
 }
 
+static inline uint32_t recentContext(const OakAgent *a, uint32_t j) {
+    _Static_assert(OAK_CONTEXT_SPAN < OAK_DELAY_LINE, "");
+    uint32_t tail = (a->contextAt - OAK_CONTEXT_ORDER(j)) & (OAK_DELAY_LINE - 1u);
+    return addressHash(a->prefix - a->power[j] * a->pastState[tail]);
+}
+
+static inline uint32_t contextBase(uint32_t key) {
+    return (key >> (32u - (uint32_t)__builtin_ctz(OAK_CONTEXT_BINS / OAK_CONTEXT_WAYS))) * OAK_CONTEXT_WAYS;
+}
+
+static inline void fetchDirections(OakAgent *a) {
+    for (uint32_t j = 0u; j < OAK_CONTEXT_LEVELS; j++) {
+        uint32_t tag = recentContext(a, j);
+        uint32_t home = contextBase(tag);
+        a->contextTag[j] = tag;
+        a->contextCell[j] = home;
+        __builtin_prefetch(&a->context[j][home], 0, 3);
+    }
+}
+
 static inline void locateDirections(OakAgent *a, uint32_t j) {
     uint32_t base = a->contextCell[j], key = a->contextTag[j];
     const Votes *v = &a->context[j][base];
@@ -3489,7 +3522,17 @@ static inline void locateDirections(OakAgent *a, uint32_t j) {
     a->contextFound[j] = match;
 }
 
-static inline void countDirection(OakAgent *a, uint32_t j, uint32_t chosen) {
+static inline void lookupDirections(OakAgent *a) {
+    for (uint32_t j = 0u; j < OAK_CONTEXT_LEVELS; j++) locateDirections(a, j);
+    a->contextReady = 1u;
+}
+
+static __attribute__((noinline, no_stack_protector)) void recoverDirections(OakAgent *a) {
+    fetchDirections(a);
+    lookupDirections(a);
+}
+
+static inline int countDirection(OakAgent *a, uint32_t j, uint32_t chosen) {
     uint32_t key = a->contextTag[j], index = a->contextCell[j];
     Votes *c = &a->context[j][index];
     uint64_t bit = UINT64_C(1) << (index & 63u);
@@ -3500,20 +3543,71 @@ static inline void countDirection(OakAgent *a, uint32_t j, uint32_t chosen) {
     } else if (c->count[0] == UINT8_MAX) {
         VoteTotal *v = &a->wide[j][index & (OAK_HIST - 1u)];
         if (v->owner == key) {
+            int novel = v->count[chosen] == 0.0f;
             v->count[chosen] += 1.0f;
-            return;
+            return novel;
         }
         *c = (Votes){.owner = (uint16_t)key};
     }
+    int novel = c->count[chosen] == 0u;
     if (++c->count[chosen] == UINT8_MAX) {
         VoteTotal *v = &a->wide[j][index & (OAK_HIST - 1u)];
         v->owner = key;
         for (uint32_t i = 0; i < OAK_POLICY_MAX; i++) v->count[i] = (float)c->count[i];
         c->count[0] = UINT8_MAX;
     }
+    return novel;
 }
 
-static inline void readDirections(const OakAgent *a, uint32_t j, float *ctrl) {
+static inline uint32_t evidenceOrder(float n) {
+    return 31u - (uint32_t)__builtin_clz((uint32_t)n + 1u);
+}
+
+static inline void scoreProbabilities(OakAgent *a, uint32_t chosen) {
+    Assessment *w = &a->correction;
+    for (uint32_t j = 0; j < w->orders; j++) {
+        Confidence *p = a->confidence[j];
+        for (uint32_t i = 0; i < a->actionCount; i++) {
+            float prob = w->posterior[i];
+            float gradient = (float)(i == chosen) - prob;
+            Confidence *v = p + w->position[j][i];
+            v->energy += prob * (1.0f - prob);
+            v->gain += gradient / (v->energy + (float)OAK_CONTEXT_LEVELS);
+        }
+    }
+}
+
+static inline void compareOdds(OakAgent *a, const float *count, uint32_t used, float total) {
+    Assessment *w = &a->correction;
+    uint32_t k = w->orders++;
+    uint32_t common = (evidenceOrder(total) * OAK_POLICY_MAX + used - 1u) * OAK_CALIBRATION_BITS;
+    for (uint32_t i = 0u; i < a->actionCount; i++) {
+        uint32_t index = common + evidenceOrder(count[i]);
+        w->position[k][i] = index;
+        w->vote[i] += a->confidence[k][index].gain;
+    }
+}
+
+static inline void resolveOdds(OakAgent *a, float *ctrl) {
+    Assessment *w = &a->correction;
+    if (!w->orders) return;
+    float peak = w->vote[0], total = 0.0f;
+    for (uint32_t i = 1; i < a->actionCount; i++) peak = fmaxf(peak, w->vote[i]);
+    for (uint32_t i = 0; i < a->actionCount; i++) {
+        float p = a->invActions + ctrl[i];
+        if (!(p > 0.0f && p < 1.0f)) { w->orders = 0u; return; }
+        float v = p * oak_exp(w->vote[i] - peak);
+        w->posterior[i] = v;
+        total += v;
+    }
+    float inv = 1.0f / total;
+    for (uint32_t i = 0; i < a->actionCount; i++) {
+        w->posterior[i] *= inv;
+        ctrl[i] = w->posterior[i] - a->invActions;
+    }
+}
+
+static inline void readDirections(OakAgent *a, uint32_t j, float *ctrl) {
     uint32_t key = a->contextTag[j], index = a->contextCell[j];
     const Votes *c = &a->context[j][index];
     if (!a->contextFound[j]) return;
@@ -3531,6 +3625,7 @@ static inline void readDirections(const OakAgent *a, uint32_t j, float *ctrl) {
         total += count[i];
         used += count[i] > 0.0f;
     }
+    compareOdds(a, count, used, total);
     float discount = 0.5f;
     float strength = 1.0f;
     float back = (float)used * discount;
@@ -3538,6 +3633,251 @@ static inline void readDirections(const OakAgent *a, uint32_t j, float *ctrl) {
     float mean = (total - back) * a->invActions;
     for (uint32_t i = 0; i < a->actionCount; i++)
         ctrl[i] = (count[i] - (count[i] > 0.0f ? discount : 0.0f) - mean + (strength + back) * ctrl[i]) * inv;
+}
+
+static inline void learnReturn(OakAgent *a, int target) {
+    Retrieval *r = &a->recall;
+    float error = (float)target - r->probability;
+    for (uint32_t i = 0u; i < r->scans; i++) {
+        Confidence *v = a->hazard + r->scan[i];
+        v->energy += error * error;
+        v->gain = keepFinite(v->gain, v->gain + error * oak_rsqrt_pos_s((float)r->scans * (v->energy + 1.0f)));
+    }
+    r->scans = 0u;
+}
+
+static inline void predictReturn(OakAgent *a) {
+    Retrieval *r = &a->recall;
+    uint32_t n = 0u;
+    r->scan[n++] = addressHash(r->plans ? r->selected : OAK_JOURNEY);
+    r->scan[n++] = r->phase;
+    if (r->plans) {
+        r->scan[n++] = addressHash(r->recent[r->selected].start);
+        r->scan[n++] = addressHash(r->recent[r->selected + 1u].key * OAK_FNV);
+    }
+    for (uint32_t i = 0u; i < r->arrivals; i++) {
+        uint32_t key = r->recent[i].key;
+        r->scan[n++] = addressHash(key * OAK_FNV ^ i);
+        r->scan[n++] = addressHash(key ^ OAK_FNV);
+    }
+    float sum = 0.0f;
+    for (uint32_t i = 0u; i < n; i++) {
+        r->scan[i] &= OAK_HIST - 1u;
+        sum += a->hazard[r->scan[i]].gain;
+    }
+    r->scans = n;
+    float x = oak_exp(-fabsf(sum));
+    r->probability = (sum < 0.0f ? x : 1.0f) / (1.0f + x);
+}
+
+static inline void reinforceLinks(OakAgent *a) {
+    Retrieval *r = &a->recall;
+    if (r->witness) {
+        Recall hit = r->hit[r->witness - 1u];
+        Reliability *p = r->accuracy + hit.local;
+        p->hits += (float)(hit.path == r->path);
+        p->misses += (float)(hit.path != r->path);
+    }
+    if (r->matches) {
+        uint32_t hits = 0u;
+        for (uint32_t i = 0u; i < r->matches; i++) hits += r->hit[i].path == r->path;
+        float chance = (float)hits / (float)r->matches;
+        for (uint32_t i = 0u; i < r->matches; i++) {
+            Influence *v = a->trust + r->hit[i].cue;
+            float success = (float)(r->hit[i].path == r->path);
+            float delta = success - chance;
+            v->gain += delta;
+            v->energy += delta * delta;
+            v->misses += 1.0f - success;
+            v->hits += success;
+        }
+    }
+    Passage *earlier = r->recent + r->selected;
+    r->pairs = r->plans;
+    r->forward = r->path;
+    r->reverse = earlier->path;
+    r->scope = earlier->scope;
+    earlier->salience = 0.0f;
+    for (uint32_t i = 0u; i < r->pairs; i++) {
+        uint32_t cue = earlier[i + 1u].key;
+        r->staged[i] = r->queries[i];
+        r->staged[r->pairs + i] = addressHash(cue * OAK_FNV ^ r->head);
+    }
+}
+
+static inline void retrieveLinks(OakAgent *a) {
+    Retrieval *r = &a->recall;
+    float high = 0.0f;
+    for (uint32_t i = 0u; i < r->arrivals; i++) {
+        if (r->recent[i].salience > high) {
+            high = r->recent[i].salience;
+            r->selected = i;
+        }
+    }
+    r->matches = r->plans = r->witness = 0u;
+    if (high == 0.0f) return;
+    const Passage *p = r->recent + r->selected;
+    for (uint32_t i = 1u; r->selected + i < r->arrivals; i++) {
+        uint32_t key = addressHash(p[i].key * OAK_FNV ^ p->start);
+        r->queries[r->plans++] = key;
+        __builtin_prefetch(a->cueBook + (key & (OAK_CONTEXT_BINS - 1u)), 0, 3);
+    }
+    for (uint32_t i = 0u; i < r->plans; i++) {
+        uint32_t key = r->queries[i];
+        uint32_t slot = key & (OAK_CONTEXT_BINS - 1u);
+        if (!(a->bound[slot >> 6u] & (UINT64_C(1) << (slot & 63u)))) continue;
+        Binding x = a->cueBook[slot];
+        if (x.key == key && x.path) {
+            uint32_t cue = p[i + 1u].key & (OAK_HIST - 1u);
+            r->hit[r->matches++] = (Recall){cue, x.path, p->scope == x.scope};
+        }
+    }
+}
+
+static __attribute__((noinline, no_stack_protector)) void closeRoute(OakAgent *a) {
+    Retrieval *r = &a->recall;
+    uint32_t key = addressHash(a->segment), index = key & (OAK_HIST - 1u);
+    Landmark *start = a->heads + (r->head & (OAK_HIST - 1u));
+    int known = start->key == r->head && start->visits > 0.0f;
+    int novel = a->ends[index] != key;
+    int complete = r->steps >= OAK_HEAD_ORDER;
+    int branch = r->familiar && known && novel && complete && r->path;
+    if (!known) *start = (Landmark){.key = r->head};
+    a->ends[index] = key;
+    start->visits += 1.0f;
+    start->changes += (float)branch;
+    start->familiar |= !novel;
+    int target = branch && start->familiar;
+    learnReturn(a, target);
+    if (target && r->plans) reinforceLinks(a);
+    float salience = complete && !novel ? start->changes / (start->visits + 1.0f) : 0.0f;
+    uint32_t scope = novel ? a->contextTag[OAK_SCOPE_LEVEL] : r->recent[0].scope;
+    __builtin_memmove(r->recent + 1u, r->recent, (OAK_JOURNEY - 1u) * sizeof(Passage));
+    r->recent[0] = (Passage){key, r->head, r->path, scope, salience};
+    if (r->arrivals < OAK_JOURNEY) r->arrivals++;
+    r->path = r->steps = r->head = 0u;
+    r->familiar = a->contextFound[OAK_CONTEXT_LEVELS - 1u] != 0u;
+    r->phase = a->contextTag[OAK_CONTEXT_LEVELS - 1u];
+    retrieveLinks(a);
+    if (r->familiar) predictReturn(a);
+}
+
+
+static inline uint32_t pathSlot(uint32_t code) {
+    return addressHash(code) & (OAK_HIST - 1u);
+}
+
+static inline void learnEnding(OakAgent *a, uint32_t data) {
+    uint32_t prefix = 1u;
+    for (uint32_t i = 0u; i < OAK_CHAIN_ACTIONS; i++) {
+        uint32_t d = (data & OAK_CHAIN_MASK) - 1u;
+        if (d >= a->actionCount) break;
+        VoteTotal *n = a->endings + pathSlot(prefix);
+        if (n->owner != prefix) *n = (VoteTotal){.owner = prefix};
+        n->count[d] += 1.0f;
+        prefix |= (d + 1u) << (1u + i * OAK_CHAIN_BITS);
+        data >>= OAK_CHAIN_BITS;
+    }
+}
+
+static inline void followRoute(OakAgent *a, uint32_t chosen) {
+    Retrieval *r = &a->recall;
+    if (r->pairs) {
+        if (!r->bound) {
+            __builtin_memset(a->trust, 0, sizeof a->trust);
+            __builtin_memset(a->endings, 0, sizeof a->endings);
+            r->bound = 1u;
+        }
+        learnEnding(a, r->forward);
+        for (uint32_t i = 0u; i < 2u * r->pairs; i++) {
+            uint32_t key = r->staged[i], path = i < r->pairs ? r->forward : r->reverse;
+            uint32_t slot = key & (OAK_CONTEXT_BINS - 1u);
+            a->bound[slot >> 6u] |= UINT64_C(1) << (slot & 63u);
+            a->cueBook[slot] = (Binding){key, path, r->scope};
+        }
+        r->pairs = 0u;
+    }
+    if (r->steps < OAK_CHAIN_ACTIONS && chosen != UINT32_MAX)
+        r->path |= (chosen + 1u) << (r->steps * OAK_CHAIN_BITS);
+    r->steps++;
+}
+
+static inline uint32_t selectRecall(const OakAgent *a) {
+    const Retrieval *r = &a->recall;
+    float priority = 0.0f;
+    uint32_t chosen = 0u;
+    for (uint32_t i = 0; i < r->matches; i++) {
+        Recall hit = r->hit[i];
+        if (((hit.path & OAK_CHAIN_MASK) - 1u) >= a->actionCount) continue;
+        Influence w = a->trust[hit.cue];
+        if (w.gain <= 0.0f) continue;
+        float score = w.gain * w.gain / (1.0f + w.energy);
+        if (score > priority) {
+            priority = score;
+            chosen = i + 1u;
+        }
+    }
+    return chosen;
+}
+
+static inline void useRoutes(OakAgent *a, float *ctrl) {
+    Retrieval *r = &a->recall;
+    if (!r->bound || !r->familiar || r->steps >= OAK_CHAIN_ACTIONS) return;
+    uint32_t prefix = (r->path << 1u) | 1u;
+    const VoteTotal *n = a->endings + pathSlot(prefix);
+    if (n->owner != prefix) return;
+    float count = 0.0f, used = 0.0f;
+    for (uint32_t i = 0; i < a->actionCount; i++) {
+        count += n->count[i];
+        used += (float)(n->count[i] > 0.0f);
+    }
+    if (r->steps == 0u) r->witness = selectRecall(a);
+    uint32_t predicted = UINT32_MAX;
+    float strength = 0.0f;
+    if (r->witness) {
+        Recall hit = r->hit[r->witness - 1u];
+        uint32_t width = r->steps * OAK_CHAIN_BITS;
+        if ((hit.path & ((1u << width) - 1u)) == r->path) {
+            predicted = ((hit.path >> width) & OAK_CHAIN_MASK) - 1u;
+            if (predicted < a->actionCount) {
+                Influence w = a->trust[hit.cue];
+                Reliability p = r->accuracy[hit.local];
+                float prior = w.hits / (w.hits + w.misses + 1.0f);
+                float odds = (p.hits + prior) / (p.misses + 1.0f - prior);
+                strength = finiteOrZero(odds * r->probability);
+            }
+        }
+    }
+    float inv = 1.0f / (count + 1.0f);
+    for (uint32_t i = 0; i < a->actionCount; i++) {
+        float mean = ((n->count[i] - count * a->invActions) / used + ctrl[i]) * inv;
+        float base = ctrl[i] + r->probability * (mean - ctrl[i]);
+        float vote = i == predicted ? strength : 0.0f;
+        ctrl[i] = (base + vote - strength * a->invActions) / (1.0f + strength);
+    }
+}
+
+
+static __attribute__((noinline, no_stack_protector)) void reinforceDirections(OakAgent *a, Response *detail, float4 gx, float4 gy, float4 low, float4 high) {
+    float h[OAK_CELL_STRIDE];
+    oak_store4(h, gx);
+    oak_store4(h + 4u, gy);
+    float delta[OAK_CELL_STRIDE];
+    oak_store4(delta, low);
+    oak_store4(delta + 4u, high);
+    uint32_t best = 0u;
+    for (uint32_t i = 1; i < a->actionCount; i++)
+        if (h[i] > h[best] || (h[i] == h[best] && delta[i] > delta[best])) best = i;
+    if (!a->contextReady) recoverDirections(a);
+    detail->energy += 1.0f;
+    detail->offset[best] += 1.0f;
+    scoreProbabilities(a, best);
+    followRoute(a, best);
+    if (detail->energy > a->traffic) {
+        a->traffic = detail->energy;
+        a->junction = detail->owner;
+    }
+    for (uint32_t j = OAK_CONTEXT_LEVELS; j; j--) if (!countDirection(a, j - 1u, best)) break;
 }
 
 static inline __attribute__((always_inline)) void learnTransition(OakAgent *a, uint32_t key, uint32x4_t n, float4 lo, float4 hi) {
@@ -3550,7 +3890,14 @@ static inline __attribute__((always_inline)) void learnTransition(OakAgent *a, u
     if (a->stepCount > 1u) {
         uint32_t last = a->transitionIndex;
         a->transition[last] = *r;
-        a->observed[last >> 6u] |= UINT64_C(1) << (last & 63u);
+        uint64_t m = UINT64_C(1) << (last & 63u);
+        a->observed[last >> 6u] |= m;
+        if (a->mixed) {
+            a->learned[last] = a->change;
+            a->revised[last >> 6u] |= m;
+        } else {
+            a->revised[last >> 6u] &= ~m;
+        }
     }
     a->transitionIndex = ix;
     float4 act0 = select4((lane4)vcltq_u32((uint32x4_t){0, 1, 2, 3}, n), oak_load4(a->actionSignal), splat4(0.0f));
@@ -3560,30 +3907,33 @@ static inline __attribute__((always_inline)) void learnTransition(OakAgent *a, u
     float4 gx = splat4(0.0f), gy = gx, low = gx, high = gx;
     if (!(a->observed[ix >> 6u] & (UINT64_C(1) << (ix & 63u))) || a->transition[ix].key != tag) {
         *r = (Transition){ .key = tag };
+        a->mixed = 0u;
     } else {
         *r = a->transition[ix];
+        a->mixed = 1u;
+        a->change = (a->revised[ix >> 6u] & (UINT64_C(1) << (ix & 63u))) ? a->learned[ix] : (Direction){0};
         float4 step0 = act0 - oak_load4(r->act), step1 = act1 - (float4){r->act[4], r->act[5], 0.0f, 0.0f};
         if (a->actionCount > 1u) {
             float4 diff = splat4(a->reward - r->last);
             float4 zero = splat4(0.0f);
             low = diff * step0;
             high = diff * step1;
-            float4 v0 = oak_load4(r->tangent), v1 = (float4){r->tangent[4], r->tangent[5], 0.0f, 0.0f};
+            float4 v0 = oak_load4(a->change.tangent), v1 = (float4){a->change.tangent[4], a->change.tangent[5], 0.0f, 0.0f};
             v0 += (float4)vcvtq_f32_s32((int32x4_t)(low < zero) - (int32x4_t)(low > zero));
             v1 += (float4)vcvtq_f32_s32((int32x4_t)(high < zero) - (int32x4_t)(high > zero));
-            oak_store4(r->tangent, v0); r->tangent[4] = v1.x; r->tangent[5] = v1.y;
+            oak_store4(a->change.tangent, v0); a->change.tangent[4] = v1.x; a->change.tangent[5] = v1.y;
             gx = v0;
             gy = v1;
         } else {
             float dd = oak_sum4(step0 * step0 + step1 * step1);
             float scale = a->sampleNoise;
-            float4 v0 = oak_load4(r->tangent), v1 = (float4){r->tangent[4], r->tangent[5], 0.0f, 0.0f};
+            float4 v0 = oak_load4(a->change.tangent), v1 = (float4){a->change.tangent[4], a->change.tangent[5], 0.0f, 0.0f};
             float error = (a->reward - r->last) - oak_sum4(v0 * step0 + v1 * step1);
             float sensitivity = dd > 0.0f ? oak_rcp_fast_s(dd) : 0.0f;
             float4 gainDirect = splat4(finiteOrZero(error * sensitivity));
             v0 = oak_keepFinite4(v0, v0 + gainDirect * step0);
             v1 = oak_keepFinite4(v1, v1 + gainDirect * step1);
-            oak_store4(r->tangent, v0); r->tangent[4] = v1.x; r->tangent[5] = v1.y;
+            oak_store4(a->change.tangent, v0); a->change.tangent[4] = v1.x; a->change.tangent[5] = v1.y;
             float4 weight = splat4(scale * scale);
             gx = (splat4(1.0f) - act0 * act0) * v0 * weight;
             gy = (splat4(1.0f) - act1 * act1) * v1 * weight;
@@ -3599,19 +3949,8 @@ static inline __attribute__((always_inline)) void learnTransition(OakAgent *a, u
     detail->weight = keepFinite(detail->weight, detail->weight + effort);
     float sq = oak_sum4(gx * gx + gy * gy);
     if (a->actionCount > 1u) {
-        if (!(sq > 0.0f && isfinite(sq))) return;
-        float h[OAK_CELL_STRIDE];
-        oak_store4(h, gx);
-        oak_store4(h + 4u, gy);
-        float delta[OAK_CELL_STRIDE];
-        oak_store4(delta, low);
-        oak_store4(delta + 4u, high);
-        uint32_t best = 0u;
-        for (uint32_t i = 1; i < a->actionCount; i++)
-            if (h[i] > h[best] || (h[i] == h[best] && delta[i] > delta[best])) best = i;
-        detail->energy += 1.0f;
-        detail->offset[best] += 1.0f;
-        for (uint32_t j = 0u; j < OAK_CONTEXT_LEVELS; j++) countDirection(a, j, best);
+        if (!(sq > 0.0f && isfinite(sq))) { followRoute(a, UINT32_MAX); return; }
+        reinforceDirections(a, detail, gx, gy, low, high);
         return;
     }
     detail->energy = keepFinite(detail->energy, detail->energy + sq * a->invActions);
@@ -3657,15 +3996,18 @@ static __attribute__((noinline, no_stack_protector)) void applyResponse(OakAgent
         learnTransition(a, key, n, lo, hi);
     }
     if (a->actionCount > 1u) {
+        if (key == a->junction && a->traffic > 0.0f) {
+            if (!a->contextReady) recoverDirections(a);
+            closeRoute(a);
+            a->segment = 0u;
+        } else {
+            a->segment = a->segment * OAK_FNV + key;
+            if (a->recall.steps <= OAK_HEAD_ORDER) a->recall.head = addressHash(a->segment);
+        }
         uint32_t next = a->stepCount & (OAK_DELAY_LINE - 1u);
         a->prefix = key + a->prefix * 0x9E3779B9u;
-        for (uint32_t j = 0u; j < OAK_CONTEXT_LEVELS; j++) {
-            uint32_t tail = (next - OAK_CONTEXT_ORDER(j)) & (OAK_DELAY_LINE - 1u);
-            uint32_t h = a->prefix - a->power[j] * a->pastState[tail];
-            a->contextTag[j] = addressHash(h);
-            a->contextCell[j] = (a->contextTag[j] >> (32u - (uint32_t)__builtin_ctz(OAK_CONTEXT_BINS / OAK_CONTEXT_WAYS))) * OAK_CONTEXT_WAYS;
-            __builtin_prefetch(&a->context[j][a->contextCell[j]], 0, 3);
-        }
+        a->contextAt = next;
+        a->contextReady = 0u;
         a->pastState[next] = a->prefix;
     }
     a->priorSequence = seq;
@@ -3686,6 +4028,7 @@ static __attribute__((noinline, no_stack_protector)) void applyResponse(OakAgent
     a->localSigma = 1.0f;
     if (responseHit(a->detail, a->known, cell, key)) {
         const Response *r = a->detail + cell;
+        if (a->actionCount > 1u && r->energy > 0.0f) fetchDirections(a);
         float effort = 1.0f + r->weight * a->invActions;
         a->localSigma = oak_rsqrt_pos_s(effort);
         float4 prior = splat4(oak_rcp_fast_s(effort));
@@ -3709,21 +4052,27 @@ static __attribute__((noinline, no_stack_protector)) void applyResponse(OakAgent
         oak_store4(a->logit + 4u, oak_keepFinite4(h, __builtin_elementwise_fma(splat4(gain), y, h)));
     }
 }
-static inline void applyDirections(OakAgent *a, float *ctrl) {
-    for (uint32_t j = 0u; j < OAK_CONTEXT_LEVELS; j++) locateDirections(a, j);
-    if (!responseHit(a->detail, a->known, a->previousPrecise, a->previousPreciseKey)) return;
-    const Response *r = a->detail + a->previousPrecise;
-    float evidence = r->energy;
-    if (!(evidence > 0.0f)) return;
+static __attribute__((noinline, no_stack_protector)) void combineDirections(OakAgent *a, float *ctrl, const Response *r, float evidence) {
+    __builtin_memset(a->correction.vote, 0, sizeof a->correction.vote);
+    lookupDirections(a);
     float prior = (float)a->actionCount;
     float w = 1.0f / (prior + evidence);
     float mean = evidence * a->invActions;
     for (uint32_t i = 0; i < a->actionCount; i++)
         ctrl[i] = (r->offset[i] - mean + prior * ctrl[i]) * w;
     for (uint32_t j = 0u; j < OAK_CONTEXT_LEVELS; j++) readDirections(a, j, ctrl);
+    resolveOdds(a, ctrl);
+    useRoutes(a, ctrl);
     float certainty = evidence / (1.0f + evidence);
     for (uint32_t i = 0; i < a->actionCount; i++)
         a->actionSignal[i] = ctrl[i] = ctrl[i] * certainty;
+}
+
+static inline void applyDirections(OakAgent *a, float *ctrl) {
+    a->correction.orders = 0u;
+    if (!responseHit(a->detail, a->known, a->previousPrecise, a->previousPreciseKey)) return;
+    const Response *r = a->detail + a->previousPrecise;
+    if (r->energy > 0.0f) combineDirections(a, ctrl, r, r->energy);
 }
 
 static inline void improvePolicy(OakAgent *a) {
@@ -3792,19 +4141,58 @@ static inline int oakForkActive(uint32_t *dst, const uint32_t *src) {
         b->known[index >> 6u] = group;
         if (group & (UINT64_C(1) << (index & 63u))) b->detail[index] = a->detail[index];
         for (uint32_t j = 0u; j < OAK_CONTEXT_LEVELS; j++) {
-            index = a->contextCell[j];
-            group = a->contextValid[j][index >> 6u];
-            b->contextValid[j][index >> 6u] = group;
-            if (group & (UINT64_C(1) << (index & 63u))) {
-                b->context[j][index] = a->context[j][index];
-                uint32_t row = index & (OAK_HIST - 1u);
-                __builtin_memcpy(&b->wide[j][row], &a->wide[j][row], sizeof(VoteTotal));
+            index = a->contextReady ? a->contextCell[j] : contextBase(recentContext(a, j));
+            uint32_t limit = index + (a->contextReady ? 1u : OAK_CONTEXT_WAYS);
+            for (; index < limit; index++) {
+                group = a->contextValid[j][index >> 6u];
+                b->contextValid[j][index >> 6u] = group;
+                if (group & (UINT64_C(1) << (index & 63u))) {
+                    b->context[j][index] = a->context[j][index];
+                    uint32_t row = index & (OAK_HIST - 1u);
+                    __builtin_memcpy(&b->wide[j][row], &a->wide[j][row], sizeof(VoteTotal));
+                }
+            }
+        }
+        for (uint32_t i = 0; i < a->recall.matches; i++) {
+            index = a->recall.hit[i].cue;
+            b->trust[index] = a->trust[index];
+        }
+        if (a->recall.pairs && a->recall.bound) {
+            uint32_t prefix = 1u, data = a->recall.forward;
+            for (uint32_t i = 0u; i < OAK_CHAIN_ACTIONS; i++) {
+                index = pathSlot(prefix);
+                b->endings[index] = a->endings[index];
+                prefix |= (data & OAK_CHAIN_MASK) << (1u + i * OAK_CHAIN_BITS);
+                data >>= OAK_CHAIN_BITS;
+            }
+        }
+        index = a->recall.head & (OAK_HIST - 1u);
+        b->heads[index] = a->heads[index];
+        index = addressHash(a->segment) & (OAK_HIST - 1u);
+        b->ends[index] = a->ends[index];
+        for (uint32_t i = 0u; i < a->recall.scans; i++) {
+            index = a->recall.scan[i];
+            b->hazard[index] = a->hazard[index];
+        }
+        for (uint32_t i = 0u; i < 2u * a->recall.pairs; i++) {
+            index = a->recall.staged[i] & (OAK_CONTEXT_BINS - 1u);
+            group = a->bound[index >> 6u];
+            b->bound[index >> 6u] = group;
+            if (group & (UINT64_C(1) << (index & 63u))) b->cueBook[index] = a->cueBook[index];
+        }
+        for (uint32_t j = 0; j < a->correction.orders; j++) {
+            for (uint32_t i = 0u; i < a->actionCount; i++) {
+                index = a->correction.position[j][i];
+                b->confidence[j][index] = a->confidence[j][index];
             }
         }
         index = a->transitionIndex;
         group = a->observed[index >> 6u];
         b->observed[index >> 6u] = group;
         if (group & (UINT64_C(1) << (index & 63u))) b->transition[index] = a->transition[index];
+        group = a->revised[index >> 6u];
+        b->revised[index >> 6u] = group;
+        if (group & (UINT64_C(1) << (index & 63u))) b->learned[index] = a->learned[index];
         return 1;
     }
     return 0;
