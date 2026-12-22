@@ -3145,6 +3145,7 @@ static const struct {
     RadarStep step;
 } promoted[] = {
     {"a8f77922f2a5750adeacf3d0f917079f34c0e563", "136fc441cc79857685fbb75fcd1153ad9aec91ff", "beb80e18a885f6869fa091ca0c1250ea7cae901bf661cc3c77976ec923a39b78", {"Dec 21, 2026", "GPT 6.3 Astra Persistent", "#14b8a6", 0, 0, {0}}},
+    {"8ba6c3fad8c8230b832d7814f0bc96ee62a8d485", "5c0965494a835463e7b38ab983697b4844198f4c", "3a2d2ab695d28046f0ce07c6e5a3282bb6a33ee7b6409426218a6126e5964878", {"Dec 21, 2026", "GPT 6.3 Astra Persistent", "#14b8a6", 0, 0, {0}}},
 };
 enum { PROMOTIONS = sizeof promoted / sizeof *promoted };
 
@@ -3285,9 +3286,9 @@ static void cmdRadar(bool local, const char *recording) {
         char *ledger = readAll(file, NULL);
         savedTimeline(M,ledger,ne,current);
         printf("Reused %d verified milestones for %zu environments\n", current+1, ne);
-        if (!strcmp(best,"8ba6c3fad8c8230b832d7814f0bc96ee62a8d485")) {
+        if (!strcmp(best,"881d3d6bc5449ec3bd75987e8245d909737af83f")) {
             kernel = best;
-            M[++current] = subjectScores(oak,oak,rs,(RadarStep){"Dec 21, 2026", "GPT 6.3 Astra Persistent", "#14b8a6", oak->sps, 0, {0}});
+            M[++current] = subjectScores(oak,oak,rs,(RadarStep){"Dec 22, 2026", "GPT 6.3 Astra Persistent", "#14b8a6", oak->sps, 0, {0}});
             appendPromotion(oak,M+current,ledger);
         } else {
             if (strcmp(best,kernel) && strcmp(best,evaluatedSuite) && strcmp(best,"46a97c58400e410c2d981d671a3da3c3c7ce6e3f")) die("Missing promoted kernel attribution");
